@@ -1,5 +1,7 @@
 # zotbatch
 
+> Repository name: **electrochem-verify** · Tool name: **zotbatch** (the GitHub repo and the tool differ on purpose)
+
 **Agent-first batch PDF importer for Zotero 7/8+.**  
 Deterministic pipeline (`scan → resolve → plan → import → report`) for English, Chinese, arXiv, no-DOI, and scanned literature PDFs — with nested collection mapping, **Stored & Linked** attachment modes, deduplication, checkpoint resume, safe rollback, CLI JSON contracts, and built-in **MCP + Agent Skill**.
 
