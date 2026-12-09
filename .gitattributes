@@ -1,0 +1,12 @@
+# 统一换行：仓库内一律 LF（CI 在 3 个系统上跑，CRLF 会让 diff 抖、还会让 Python 侧出现 BOM 问题）
+* text=auto eol=lf
+
+# Windows 专属脚本保留 CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+
+# 二进制：别当文本处理
+*.xpi binary
+*.png binary
+*.pdf binary
+*.zip binary

@@ -1,0 +1,188 @@
+# zotbatch
+
+**Agent-first batch PDF importer for Zotero 7/8+.**  
+Deterministic pipeline (`scan → resolve → plan → import → report`) for English, Chinese, arXiv, no-DOI, and scanned literature PDFs — with nested collection mapping, **Stored & Linked** attachment modes, deduplication, checkpoint resume, safe rollback, CLI JSON contracts, and built-in **MCP + Agent Skill**.
+
+[中文文档 (README_ZH.md)](./README_ZH.md) · [Architecture](./docs/architecture.md) · [Agent & MCP Guide](./docs/agent-integration.md) · [Bridge Plugin](./zotero-bridge/README.md)
+
+---
+
+## Why `zotbatch`?
+
+Dragging 300 PDFs directly into Zotero fails silently on Chinese papers, dissertations, industry reports, and scanned PDFs — and gives scripts or AI agents no dry-run preview, no deduplication audit, and no way to roll back mistakes.
+
+`zotbatch` fixes this with a **two-layer hybrid architecture** (and **never touches `zotero.sqlite` directly**):
+
+```mermaid
+flowchart LR
+    A[Local PDF Tree] --> B[zotbatch scan\nSHA-256 + Text + IDs]
+    B --> C[zotbatch resolve\nCrossRef / OpenAlex / arXiv\nPubMed / ZH Heuristics / Opt-in LLM]
+    C --> D[zotbatch plan\nDry-Run + Zotero Local API Dedup]
+    D --> E{Import Backend}
+    E -->|Full Power| F[ZotBatch Bridge .xpi\nNested Collections + Stored/Linked + Rollback]
+    E -->|Zero-Plugin| G[Zotero Connector\n127.0.0.1:23119 Stored]
+    E -->|Portable| H[BibTeX + Manifest\nFile -> Import]
+    F & G & H --> I[JSON / Markdown / CSV Report\n+ Checkpoint Resume]
+```
+
+## Key Features
+
+- **Multi-source metadata waterfall**: CrossRef (DOI) → OpenAlex (DOI + fuzzy EN/ZH title) → arXiv → PubMed → Chinese/English first-page & filename heuristics → opt-in OpenAI-compatible LLM & external OCR command hook.
+- **Dry-run & deduplication gate**: Checks both in-batch duplicates (SHA-256, DOI, normalized title+year) and existing Zotero 7/8 library items via Zotero's read-only Local API (`127.0.0.1:23119/api/`).
+- **Stored & Linked attachments + Nested Collections**: Preserves your folder tree as nested Zotero collections and supports both Zotero-managed copies (`--mode stored`) and WebDAV/cloud-folder linked files (`--mode linked`).
+- **3 pluggable backends**: Start zero-plugin (`connector` or `bibtex`), or install the ~430-line auditable (AGPL-3.0-or-later) `zotbatch-bridge.xpi` for full nested collections, Linked files, and one-command batch rollback.
+- **Idempotent & resumable**: JSONL checkpointing (`--resume`), deterministic exit codes (`0` success, `2` review/partial, `1` fatal), and `zotbatch:batch-<id>` tagging for safe rollback to Zotero Trash.
+- **AI Agent native**: Every command supports `--json`, plus a zero-dependency stdio MCP server (`zotbatch mcp`) and a ready-to-install [`SKILL.md`](./skill/zotbatch/SKILL.md) for Claude Code, Cursor, WorkBuddy, and Antigravity.
+
+---
+
+## Backend Comparison
+
+| Capability | `bridge` (`zotbatch-bridge.xpi`) | `connector` (Zero-Plugin) | `bibtex` (Zero-Plugin) |
+| :--- | :---: | :---: | :---: |
+| Zotero 7/8+ support | Yes | Yes | Yes |
+| `stored` attachments | Yes | Yes | Yes (via Zotero Import) |
+| `linked` attachments (WebDAV / OneDrive / Jianguoyun) | **Yes** | No | Yes (portable manifest) |
+| Auto-create nested collections from folders | **Yes** | Active collection only | Tagged via keywords |
+| One-command batch rollback to Trash | **Yes** | Manual via batch tag | N/A |
+| Requires Zotero running | Yes | Yes | No (offline) |
+
+---
+
+## Quickstart
+
+### 1. Install CLI
+
+```bash
+pip install -e .
+# Optional faster PDF parser (PyMuPDF):
+pip install -e ".[fast]"
+```
+
+### 2. (Optional) Build & Install the Zotero 7/8 Bridge Plugin
+
+```bash
+python scripts/build_xpi.py
+```
+
+In Zotero 7/8+: **Tools → Plugins → Gear icon → Install Plugin From File...** → select `dist/zotbatch-bridge.xpi`.
+
+Check connectivity:
+
+```bash
+zotbatch status --json
+```
+
+### 3. Dry-Run First (Safe Default)
+
+`zotbatch run` defaults to **dry-run** and writes a reviewable plan + Markdown/JSON report under `.zotbatch/`:
+
+```bash
+zotbatch run ./papers \
+  --mode stored \
+  --root-collection "Literature/2026"
+```
+
+### 4. Execute Batch Import
+
+```bash
+# Full power with nested collections + Stored or Linked mode:
+zotbatch run ./papers \
+  --execute \
+  --backend bridge \
+  --mode linked \
+  --root-collection "Literature/2026" \
+  --resume \
+  --json
+```
+
+Or zero-plugin fallback:
+
+```bash
+zotbatch run ./papers --execute --backend connector --mode stored
+# Or offline portable BibTeX bundle:
+zotbatch run ./papers --execute --backend bibtex --offline
+```
+
+### 5. Roll Back a Batch (Bridge Backend)
+
+```bash
+zotbatch rollback <batch_id> --dry-run
+zotbatch rollback <batch_id>
+```
+
+---
+
+## Step-by-Step Pipeline (For Scripts & Agents)
+
+```bash
+zotbatch scan ./papers --root-collection "NLP" -o scan.json --json
+zotbatch resolve scan.json -o resolved.json --json
+zotbatch plan resolved.json --mode stored -o plan.json --markdown plan.md --json
+zotbatch import plan.json --backend bridge --checkpoint run.jsonl --resume -o report.json --json
+zotbatch report report.json --format csv -o report.csv
+```
+
+---
+
+## Opt-in LLM & OCR Fallbacks (No-DOI / Chinese / Scanned PDFs)
+
+Copy `.env.example` and configure only what you need (zero secrets are ever hardcoded):
+
+```bash
+export ZOTBATCH_LLM_BASE_URL="https://api.openai.com/v1"
+export ZOTBATCH_LLM_API_KEY="sk-..."
+export ZOTBATCH_LLM_MODEL="gpt-4o-mini"
+
+# Optional external OCR command for scanned PDFs ({pdf} is replaced safely without shell=True)
+export ZOTBATCH_OCR_CMD="tesseract {pdf} stdout -l chi_sim+eng"
+
+zotbatch run ./chinese-and-scanned-papers --llm --json
+```
+
+---
+
+## MCP & AI Agent Integration
+
+Add to your MCP client config (Claude Desktop, Cursor, WorkBuddy, Antigravity, etc.):
+
+```json
+{
+  "mcpServers": {
+    "zotbatch": {
+      "command": "zotbatch",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Or install the bundled Agent Skill from [`skill/zotbatch/SKILL.md`](./skill/zotbatch/SKILL.md). See [`docs/agent-integration.md`](./docs/agent-integration.md) for full tool schemas and examples.
+
+---
+
+## Security & Safety
+
+- **No direct SQLite writes**: Never mutates `zotero.sqlite` directly.
+- **Loopback-only Bridge**: `zotbatch-bridge.xpi` binds strictly to `127.0.0.1:23120` and requires a random 256-bit per-session Bearer token saved to `~/.zotbatch/bridge-token.json`.
+- **Reversible Rollback**: Rollback moves items to **Zotero Trash** (`Zotero.Items.trashTx`), never permanently deleting user data.
+
+## Roadmap
+
+- **v0.1 (Current)**: Python CLI (`scan/resolve/plan/import/rollback/run/report`), Zotero 7/8 Bridge `.xpi`, Connector & BibTeX backends, stdio MCP server, `SKILL.md`, full automated tests & CI.
+- **v0.2**: Local lightweight Web UI for visual drag-and-drop plan review & metadata editing before execution; CNKI/Wanfang specialized connector adapters.
+- **v0.3**: Watch-folder daemon mode with rule-based auto-tagging and smart filename templating.
+
+## License
+
+This project is **dual-licensed**:
+
+- **Python side** (`src/`, `scripts/`, `tests/`, `skill/`): [MIT](./LICENSE)
+- **Zotero plugin side** (`zotero-bridge/`, i.e. everything inside the `.xpi`): [AGPL-3.0-or-later](./zotero-bridge/LICENSE)
+  The plugin runs inside the Zotero process and calls `Zotero.*` / XPCOM directly; publishing it under the same copyleft terms as Zotero is the safer reading. Its source is the `zotero-bridge/` directory.
+
+### Trademark & non-affiliation
+
+ZotBatch is an independent open-source project, **not affiliated with or endorsed by the Zotero project or the Corporation for Digital Scholarship**. Zotero is a trademark of the Corporation for Digital Scholarship.
+
+Third-party dependency: `pypdf` (BSD-3-Clause), installed at runtime; its source is not bundled in this repository.

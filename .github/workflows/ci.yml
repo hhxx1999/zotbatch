@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.10", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv (with Python ${{ matrix.python-version }})
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      # 2026-12-09：改用锁文件安装（原 `pip install -e .[dev]` 每次装最新 ⇒ 依赖漂移会让 CI 无缘无故变红）
+      - name: Sync locked dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Lint with ruff
+        run: uv run --no-sync ruff check src tests scripts
+
+      - name: Type check with mypy
+        run: uv run --no-sync mypy src
+
+      - name: Run pytest
+        run: uv run --no-sync pytest
+
+      - name: Build & verify Zotero Bridge XPI
+        run: uv run --no-sync python scripts/build_xpi.py

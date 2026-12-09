@@ -1,0 +1,21 @@
+# Architecture Overview
+
+## Design Principles
+
+1. **Never touch `zotero.sqlite` directly**: Direct SQLite writes risk database locking, corrupted sync versions, and broken full-text indexes. All mutations go through official Zotero JS APIs (via `zotbatch-bridge.xpi`), Zotero's native local Connector (`127.0.0.1:23119/connector`), or portable BibTeX export.
+2. **Deterministic, inspectable pipeline**: Every stage (`scan`, `resolve`, `plan`, `import`, `report`) reads and emits versioned UTF-8 JSON (`schema_version: "1.0"`). Humans and AI agents can inspect, filter, or edit intermediate files before mutating Zotero.
+3. **Graceful degradation across PDF quality**: Clean English DOI papers hit CrossRef/OpenAlex (`confidence >= 0.93`); arXiv/PubMed hit their native APIs; Chinese journals, theses, and industry reports fall back to heuristic first-page/filename extraction and optional OpenAI-compatible LLM / OCR hooks.
+4. **Idempotency & reversibility**: Every executed batch writes an append-only JSONL checkpoint (`--resume`) and tags created items with `zotbatch:batch-<id>` so `zotbatch rollback <batch_id>` can cleanly move them to Zotero Trash.
+
+## Module Map
+
+| Module | Responsibility |
+| :--- | :--- |
+| `zotbatch/pdf_extract.py` | Leading-page text & metadata extraction (`pymupdf` -> `pypdf`), identifier regexes (DOI/arXiv/PMID/ISBN/CNKI hints), scanned-PDF detection, safe `shlex` OCR hook |
+| `zotbatch/scanner.py` | Recursive directory traversal, SHA-256 content hashing, relative folder -> nested collection mapping |
+| `zotbatch/providers.py` | Multi-source waterfall resolver with injectable HTTP transports (CrossRef, OpenAlex, arXiv, PubMed, EN/ZH heuristic, opt-in LLM) |
+| `zotbatch/zotero_local.py` | Read-only Zotero 7/8 Local API client (`127.0.0.1:23119/api/`) for deduplication index and health checks |
+| `zotbatch/planner.py` | Deduplication gate (in-batch + Zotero library) & confidence review threshold producing `ImportPlan` |
+| `zotbatch/importers/` | `BaseImporter` + `CheckpointStore` + `BridgeImporter` / `ConnectorImporter` / `BibtexImporter` |
+| `zotbatch/mcp_server.py` | Zero-dependency JSON-RPC 2.0 stdio MCP server exposing 5 structured tools |
+| `zotero-bridge/` | Minimal Zotero 7/8+ bootstrapped plugin (`manifest.json`, `bootstrap.js`, `bridge-server.js`) binding strictly to `127.0.0.1:23120` with 256-bit Bearer token auth |

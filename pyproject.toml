@@ -1,0 +1,89 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zotbatch"
+version = "0.1.0"
+description = "Agent-first batch PDF importer for Zotero 7/8+ with multi-source metadata resolution, nested collection mapping, Stored/Linked support, and MCP integration."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+  { name = "zotbatch contributors" }
+]
+keywords = [
+  "zotero",
+  "pdf",
+  "bibliography",
+  "academic",
+  "batch-import",
+  "cli",
+  "mcp",
+  "ai-agent",
+  "metadata"
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering",
+  "Topic :: Utilities"
+]
+dependencies = [
+  "pypdf>=4.0.0,<8"
+]
+
+[project.optional-dependencies]
+fast = [
+  "pymupdf>=1.24.0"
+]
+dev = [
+  "pytest>=8.0.0",
+  "ruff>=0.6.0",
+  "mypy>=1.11.0"
+]
+
+[project.scripts]
+zotbatch = "zotbatch.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/hhxx1999/electrochem-verify"
+Repository = "https://github.com/hhxx1999/electrochem-verify"
+Issues = "https://github.com/hhxx1999/electrochem-verify/issues"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"
+# 2026-12-09：tests/test_xpi_build.py 需要 import scripts.build_xpi（仓库根），
+#   原来靠 PYTHONPATH=src;. 手工注入；CI 里没有这层 ⇒ 该测试在干净环境必红。
+pythonpath = [".", "src"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+ignore_missing_imports = true
