@@ -1,6 +1,10 @@
 # zotbatch
 
-> Repository name: **electrochem-verify** · Tool name: **zotbatch** (the GitHub repo and the tool differ on purpose)
+[![CI](https://github.com/hhxx1999/zotbatch/actions/workflows/ci.yml/badge.svg)](https://github.com/hhxx1999/zotbatch/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hhxx1999/zotbatch)](https://github.com/hhxx1999/zotbatch/releases)
+[![License](https://img.shields.io/badge/license-MIT%20%2B%20AGPL--3.0-blue)](./LICENSE)
+[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.12%20%7C%203.13-blue)](./pyproject.toml)
+[![Zotero](https://img.shields.io/badge/Zotero-7%20%2F%208%2B-orange)](https://www.zotero.org/)
 
 **Agent-first batch PDF importer for Zotero 7/8+.**  
 Deterministic pipeline (`scan → resolve → plan → import → report`) for English, Chinese, arXiv, no-DOI, and scanned literature PDFs — with nested collection mapping, **Stored & Linked** attachment modes, deduplication, checkpoint resume, safe rollback, CLI JSON contracts, and built-in **MCP + Agent Skill**.
@@ -33,7 +37,7 @@ flowchart LR
 - **Dry-run & deduplication gate**: Checks both in-batch duplicates (SHA-256, DOI, normalized title+year) and existing Zotero 7/8 library items via Zotero's read-only Local API (`127.0.0.1:23119/api/`).
 - **Stored & Linked attachments + Nested Collections**: Preserves your folder tree as nested Zotero collections and supports both Zotero-managed copies (`--mode stored`) and WebDAV/cloud-folder linked files (`--mode linked`).
 - **3 pluggable backends**: Start zero-plugin (`connector` or `bibtex`), or install the ~430-line auditable (AGPL-3.0-or-later) `zotbatch-bridge.xpi` for full nested collections, Linked files, and one-command batch rollback.
-- **Idempotent & resumable**: JSONL checkpointing (`--resume`), deterministic exit codes (`0` success, `2` review/partial, `1` fatal), and `zotbatch:batch-<id>` tagging for safe rollback to Zotero Trash.
+- **Idempotent & resumable**: JSONL checkpointing (`--resume`), a per-item idempotency key (`<batchTag>:<sha256>`) that makes a retried import return the original item instead of creating a duplicate, deterministic exit codes (`0` success, `2` review/partial, `1` fatal), and `zotbatch:batch-<id>` tagging for safe rollback to Zotero Trash.
 - **AI Agent native**: Every command supports `--json`, plus a zero-dependency stdio MCP server (`zotbatch mcp`) and a ready-to-install [`SKILL.md`](./skill/zotbatch/SKILL.md) for Claude Code, Cursor, WorkBuddy, and Antigravity.
 
 ---
@@ -168,6 +172,8 @@ Or install the bundled Agent Skill from [`skill/zotbatch/SKILL.md`](./skill/zotb
 - **No direct SQLite writes**: Never mutates `zotero.sqlite` directly.
 - **Loopback-only Bridge**: `zotbatch-bridge.xpi` binds strictly to `127.0.0.1:23120` and requires a random 256-bit per-session Bearer token saved to `~/.zotbatch/bridge-token.json`.
 - **Reversible Rollback**: Rollback moves items to **Zotero Trash** (`Zotero.Items.trashTx`), never permanently deleting user data.
+- **Atomic per item**: if linking or copying the PDF fails after the parent item was saved, the Bridge trashes that item and answers `rolledBack: true` — no half-imported records are left behind.
+- **Honest deduplication**: the plan records how many library items were compared (`zotero_indexed_items`) and sets `zotero_index_truncated` when a cap was reached, so a partial duplicate check is never reported as a complete one.
 
 ## Roadmap
 

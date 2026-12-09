@@ -37,5 +37,9 @@ jobs:
       - name: Run pytest
         run: uv run --no-sync pytest
 
+      # 2026-12-09：bridge-server.js 会写用户的 Zotero 库，必须有自己的测试
+      - name: Run Bridge plugin tests (Node)
+        run: node --test zotero-bridge/test/bridge.test.js
+
       - name: Build & verify Zotero Bridge XPI
         run: uv run --no-sync python scripts/build_xpi.py

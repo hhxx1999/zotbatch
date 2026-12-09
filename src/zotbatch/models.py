@@ -286,6 +286,9 @@ class ImportPlan:
     root_collection: str | None
     min_confidence: float
     zotero_checked: bool
+    zotero_indexed_items: int = 0
+    zotero_index_truncated: bool = False
+    dedup_warnings: list[str] = field(default_factory=list)
     items: list[PlanItem] = field(default_factory=list)
     schema_version: str = SCHEMA_VERSION
 
@@ -305,6 +308,9 @@ class ImportPlan:
             "root_collection": self.root_collection,
             "min_confidence": self.min_confidence,
             "zotero_checked": self.zotero_checked,
+            "zotero_indexed_items": self.zotero_indexed_items,
+            "zotero_index_truncated": self.zotero_index_truncated,
+            "dedup_warnings": self.dedup_warnings,
             "summary": self.summary(),
             "items": [item.to_dict() for item in self.items],
         }
@@ -319,6 +325,9 @@ class ImportPlan:
             root_collection=data.get("root_collection"),
             min_confidence=float(data.get("min_confidence", 0.45)),
             zotero_checked=bool(data.get("zotero_checked", False)),
+            zotero_indexed_items=int(data.get("zotero_indexed_items", 0) or 0),
+            zotero_index_truncated=bool(data.get("zotero_index_truncated", False)),
+            dedup_warnings=[str(w) for w in data.get("dedup_warnings", [])],
             items=[PlanItem.from_dict(i) for i in data.get("items", [])],
             schema_version=str(data.get("schema_version", SCHEMA_VERSION)),
         )

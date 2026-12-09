@@ -1,6 +1,10 @@
 # zotbatch
 
-> 仓库名 **electrochem-verify** ・ 工具名 **zotbatch**（两者不同是刻意的）
+[![CI](https://github.com/hhxx1999/zotbatch/actions/workflows/ci.yml/badge.svg)](https://github.com/hhxx1999/zotbatch/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hhxx1999/zotbatch)](https://github.com/hhxx1999/zotbatch/releases)
+[![License](https://img.shields.io/badge/license-MIT%20%2B%20AGPL--3.0-blue)](./LICENSE)
+[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.12%20%7C%203.13-blue)](./pyproject.toml)
+[![Zotero](https://img.shields.io/badge/Zotero-7%20%2F%208%2B-orange)](https://www.zotero.org/)
 
 **面向 Zotero 7/8+ 的 Agent-First 批量文献 PDF 导入引擎。**  
 通过确定性五步流水线（`scan → resolve → plan → import → report`），解决**中英文混合、无 DOI、学位论文、行业报告与扫描件 PDF** 的高精度元数据补全、嵌套目录转分类、**存储副本（Stored）与本地链接（Linked）**双模式安全入库、查重预检、断点续传与一键回滚，并原生内置 **CLI JSON 契约 + stdio MCP Server + Agent `SKILL.md`**。

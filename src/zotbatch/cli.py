@@ -46,10 +46,16 @@ def _emit(payload: Any, *, as_json: bool, text_fallback: str) -> None:
         print(text_fallback)
 
 
+def _warn_dedup(plan: ImportPlan) -> None:
+    """Surface an incomplete duplicate check on stderr; the JSON payload carries the same facts."""
+    for warning in plan.dedup_warnings:
+        print(f"WARNING: {warning}", file=sys.stderr)
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     z_client = ZoteroLocalClient(base_url=args.zotero_url)
     connector_ok = z_client.ping_connector()
-    idx = z_client.fetch_dedup_index(limit=1, max_pages=1)
+    local_ok, local_error = z_client.probe()
     bridge = BridgeImporter(base_url=args.bridge_url, token=args.bridge_token)
     bridge_ok, bridge_info = bridge.health()
 
@@ -58,8 +64,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
         "zotbatch_version": __version__,
         "zotero_local_api": {
             "url": z_client.base_url,
-            "reachable": idx.reachable,
-            "error": idx.error,
+            "reachable": local_ok,
+            "error": local_error,
         },
         "zotero_connector": {
             "url": z_client.base_url,
@@ -74,7 +80,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     }
     text = (
         f"zotbatch v{__version__}\n"
-        f"- Zotero Local API ({z_client.base_url}): {'OK' if idx.reachable else 'UNREACHABLE'}\n"
+        f"- Zotero Local API ({z_client.base_url}): {'OK' if local_ok else 'UNREACHABLE'}\n"
         f"- Zotero Connector ({z_client.base_url}): {'OK' if connector_ok else 'UNREACHABLE'}\n"
         f"- ZotBatch Bridge  ({bridge.base_url}): {'OK' if bridge_ok else 'UNREACHABLE'}"
     )
@@ -171,6 +177,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         library_index=lib_index,
         batch_id=args.batch_id,
     )
+    _warn_dedup(plan)
     plan_dict = plan.to_dict()
     if args.output:
         write_json(Path(args.output), plan_dict)
@@ -268,6 +275,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         library_index=lib_index,
         batch_id=args.batch_id,
     )
+    _warn_dedup(plan)
     plan_file = work_dir / f"plan-{plan.batch_id}.json"
     write_json(plan_file, plan.to_dict())
 

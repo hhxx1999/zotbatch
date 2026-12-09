@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
-"""Build and validate dist/zotbatch-bridge.xpi from zotero-bridge/."""
+"""Build and validate dist/zotbatch-bridge.xpi from zotero-bridge/.
+
+Packaging is deterministic: zip entries get a fixed timestamp, fixed permissions and a
+fixed compression level, so rebuilding the same source yields the same bytes. That is
+what makes a published `sha256` fingerprint actually verifiable by a user.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 import zipfile
 from pathlib import Path
 
 REQUIRED_FILES = ("manifest.json", "bootstrap.js", "bridge-server.js", "LICENSE")
+
+_FIXED_DATE = (1980, 1, 1, 0, 0, 0)
+_FIXED_ATTR = 0o100644 << 16
+_COMPRESS_LEVEL = 9
 
 
 def _check_balanced_braces(source: str, filename: str) -> None:
@@ -90,18 +100,41 @@ def build_xpi(repo_root: Path | None = None, output_path: Path | None = None) ->
     for js_file in ("bootstrap.js", "bridge-server.js"):
         _check_balanced_braces((src_dir / js_file).read_text(encoding="utf-8"), js_file)
 
-    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=_COMPRESS_LEVEL) as zf:
         for rel in REQUIRED_FILES:
-            zf.write(src_dir / rel, arcname=rel)
+            info = zipfile.ZipInfo(rel, date_time=_FIXED_DATE)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 0
+            info.external_attr = _FIXED_ATTR
+            zf.writestr(
+                info,
+                (src_dir / rel).read_bytes(),
+                compress_type=zipfile.ZIP_DEFLATED,
+                compresslevel=_COMPRESS_LEVEL,
+            )
 
     return out
 
 
+def fingerprint(xpi: Path) -> dict[str, object]:
+    data = xpi.read_bytes()
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def verify_reproducible(repo_root: Path | None = None) -> dict[str, object]:
+    """Rebuild twice in a temp dir and report whether the bytes match."""
+    with tempfile.TemporaryDirectory() as tmp:
+        first = fingerprint(build_xpi(repo_root=repo_root, output_path=Path(tmp) / "a.xpi"))
+        second = fingerprint(build_xpi(repo_root=repo_root, output_path=Path(tmp) / "b.xpi"))
+    first["reproducible"] = first["sha256"] == second["sha256"]
+    return first
+
+
 def main() -> int:
     xpi = build_xpi()
-    data = xpi.read_bytes()
-    sha16 = hashlib.sha256(data).hexdigest()[:16]
-    print(f"Built XPI: {xpi} | {len(data)} B | sha16={sha16}")
+    fp = fingerprint(xpi)
+    print(f"Built XPI: {xpi} | {fp['bytes']} B | sha256={fp['sha256']}")
+    print(f"Reproducible: {verify_reproducible()['reproducible']}")
     return 0
 
 

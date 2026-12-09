@@ -1,0 +1,9 @@
+{
+  "name": "zotbatch-bridge-tests",
+  "version": "0.1.1",
+  "private": true,
+  "description": "Node test harness for the Zotero Bridge plugin. No runtime dependencies.",
+  "scripts": {
+    "test": "node --test zotero-bridge/test/bridge.test.js"
+  }
+}

@@ -1,0 +1,45 @@
+name: Release
+
+# 2026-12-09: the .xpi is a build artifact, not source. Building it on the tag keeps the
+# published fingerprint reproducible and lets non-Python users download a plugin without
+# cloning the repo.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the XPI
+        run: python scripts/build_xpi.py
+
+      - name: Fail unless the build is byte-reproducible
+        run: |
+          python - <<'PY'
+          import sys
+          from scripts.build_xpi import verify_reproducible
+          report = verify_reproducible()
+          print(report)
+          sys.exit(0 if report["reproducible"] else 1)
+          PY
+
+      - name: Publish the XPI on the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/zotbatch-bridge.xpi --clobber
+          sha256sum dist/zotbatch-bridge.xpi | tee dist/SHA256SUMS.txt
+          gh release upload "$TAG" dist/SHA256SUMS.txt --clobber

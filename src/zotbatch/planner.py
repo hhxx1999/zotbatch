@@ -115,6 +115,8 @@ def build_import_plan(
             )
         )
 
+    dedup_warnings = _dedup_warnings(index)
+
     return ImportPlan(
         batch_id=effective_batch_id,
         created_at=utc_now_iso(),
@@ -123,5 +125,23 @@ def build_import_plan(
         root_collection=root_collection,
         min_confidence=min_confidence,
         zotero_checked=index.reachable,
+        zotero_indexed_items=index.item_count,
+        zotero_index_truncated=index.truncated,
+        dedup_warnings=dedup_warnings,
         items=plan_items,
     )
+
+
+def _dedup_warnings(index: ExistingLibraryIndex) -> list[str]:
+    """Turn a missing or partial dedup run into an explicit, machine-readable warning."""
+    if not index.reachable:
+        return [
+            "Zotero duplicate check did NOT run (Local API unreachable): papers already in your "
+            "library were not detected. Start Zotero and re-run `plan` before importing."
+        ]
+    if index.truncated:
+        return [
+            f"Zotero duplicate check is INCOMPLETE: only the first {index.item_count} library items "
+            "were compared (pagination cap reached). Duplicates outside that window were NOT detected."
+        ]
+    return []
