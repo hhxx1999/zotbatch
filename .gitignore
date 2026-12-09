@@ -22,7 +22,10 @@ htmlcov/
 *.log
 *.jsonl
 *.bib
-!tests/**
+# 只放行测试夹具里的数据文件；不要整目录放行（!tests/** 会把 __pycache__ 一起放进来，
+#   2026-12-09 就因此把 7 个 .pyc 提交进了仓库）
+!tests/**/*.jsonl
+!tests/**/*.bib
 
 # OS & editors
 .DS_Store
