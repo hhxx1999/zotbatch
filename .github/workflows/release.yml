@@ -43,3 +43,5 @@ jobs:
           gh release upload "$TAG" dist/zotbatch-bridge.xpi --clobber
           sha256sum dist/zotbatch-bridge.xpi | tee dist/SHA256SUMS.txt
           gh release upload "$TAG" dist/SHA256SUMS.txt --clobber
+          # Zotero 的 update_url 指向 releases/latest/download/updates.json —— 每次发版都必须带上它
+          gh release upload "$TAG" zotero-bridge/updates.json --clobber

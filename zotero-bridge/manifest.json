@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "ZotBatch Bridge",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Lightweight localhost-only bridge for zotbatch CLI/MCP enabling nested collections, Stored/Linked PDF attachments, and safe batch rollback in Zotero 7/8+.",
   "author": "zotbatch contributors",
   "homepage_url": "https://github.com/hhxx1999/zotbatch",
@@ -10,7 +10,7 @@
       "id": "zotbatch-bridge@zotbatch.dev",
       "strict_min_version": "7.0",
       "strict_max_version": "10.*",
-      "update_url": "https://raw.githubusercontent.com/hhxx1999/zotbatch/main/zotero-bridge/updates.json"
+      "update_url": "https://github.com/hhxx1999/zotbatch/releases/latest/download/updates.json"
     }
   }
 }
