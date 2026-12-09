@@ -53,7 +53,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.12", "3.13"]
+        # 2026-12-10：公共池排队，3 个版本排队面太大（实测 15 分钟分不到机器被 cancelled）。
+        #   收成 1 个版本 = 平台冒烟；逐版本兼容已由 ubuntu/windows 矩阵覆盖。
+        python-version: ["3.13"]
     steps:
       - uses: actions/checkout@v4
 
