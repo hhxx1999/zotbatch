@@ -19,13 +19,19 @@ def render_plan_markdown(plan: ImportPlan) -> str:
         f"- **Created at**: `{plan.created_at}`",
         f"- **Root directory**: `{plan.root_dir}`",
         f"- **Attachment mode**: `{plan.attachment_mode}`",
-        f"- **Zotero library dedup checked**: `{plan.zotero_checked}`",
+        f"- **Zotero library dedup checked**: `{plan.zotero_checked}` "
+        f"({plan.zotero_indexed_items} items compared,"
+        f"{'truncated' if plan.zotero_index_truncated else 'complete'})",
         f"- **Summary**: total={s['total']}, create={s['create']}, "
         f"skip_duplicate={s['skip_duplicate']}, needs_review={s['needs_review']}, failed={s['failed']}",
         "",
         "| Item ID | Action | Confidence | Source | Collection | Title | Reason |",
         "| :--- | :--- | :---: | :--- | :--- | :--- | :--- |",
     ]
+    if plan.dedup_warnings:
+        lines += ["", "> **Deduplication warning**", ""]
+        lines += [f"> - {warning}" for warning in plan.dedup_warnings]
+        lines += [""]
     for item in plan.items:
         coll = " / ".join(item.collection_path) if item.collection_path else "(root)"
         title = item.metadata.title.replace("|", "\\|")[:70]

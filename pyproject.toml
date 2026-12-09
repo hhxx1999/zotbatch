@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zotbatch"
-version = "0.1.0"
+version = "0.1.1"
 description = "Agent-first batch PDF importer for Zotero 7/8+ with multi-source metadata resolution, nested collection mapping, Stored/Linked support, and MCP integration."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -28,7 +28,6 @@ classifiers = [
   "Environment :: Console",
   "Intended Audience :: Science/Research",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -56,9 +55,10 @@ dev = [
 zotbatch = "zotbatch.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/hhxx1999/electrochem-verify"
-Repository = "https://github.com/hhxx1999/electrochem-verify"
-Issues = "https://github.com/hhxx1999/electrochem-verify/issues"
+Homepage = "https://github.com/hhxx1999/zotbatch"
+Repository = "https://github.com/hhxx1999/zotbatch"
+Issues = "https://github.com/hhxx1999/zotbatch/issues"
+Changelog = "https://github.com/hhxx1999/zotbatch/blob/main/CHANGELOG.md"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

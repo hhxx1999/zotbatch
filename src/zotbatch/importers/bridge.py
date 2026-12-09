@@ -99,11 +99,15 @@ class BridgeImporter(BaseImporter):
             "attachmentMode": item.attachment_mode,
             "collectionPath": item.collection_path,
             "batchTag": batch_tag,
+            # Stable for a given file inside a given batch: the Bridge answers a replay
+            # with the original item instead of creating a duplicate.
+            "idempotencyKey": f"{batch_tag}:{item.sha256}",
         }
         status, data = self._request("POST", "/v1/items/import", payload)
         if status not in {200, 201}:
             raise RuntimeError(f"Bridge HTTP {status}: {data.get('error', data)}")
 
+        replayed = bool(data.get("duplicate"))
         return ImportItemResult(
             item_id=item.item_id,
             file_path=item.file_path,
@@ -114,7 +118,11 @@ class BridgeImporter(BaseImporter):
             attachment_mode=item.attachment_mode,
             zotero_item_key=data.get("itemKey"),
             zotero_attachment_key=data.get("attachmentKey"),
-            reason="Imported via ZotBatch Bridge",
+            reason=(
+                "Already imported (idempotent replay of the same file)"
+                if replayed
+                else "Imported via ZotBatch Bridge"
+            ),
         )
 
     def rollback_batch(self, batch_id: str, *, dry_run: bool = False) -> dict[str, Any]:

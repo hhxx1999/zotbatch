@@ -226,7 +226,7 @@ class MetadataResolver:
         self.http_post_json = http_post_json
 
     def _headers(self) -> dict[str, str]:
-        ua = "zotbatch/0.1.0 (https://github.com/hhxx1999/electrochem-verify)"
+        ua = "zotbatch/0.1.1 (https://github.com/hhxx1999/zotbatch)"
         if self.config.mailto:
             ua = f"zotbatch/0.1.0 (mailto:{self.config.mailto})"
         return {"User-Agent": ua, "Accept": "application/json"}

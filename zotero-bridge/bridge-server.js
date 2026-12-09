@@ -12,12 +12,15 @@
  */
 var ZotBatchBridge = (function () {
   const DEFAULT_PORT = 23120;
-  const PLUGIN_VERSION = "0.1.0";
+  const PLUGIN_VERSION = "0.1.1";
   const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB metadata JSON cap
+  const IDEMPOTENCY_MAX_ENTRIES = 5000;
 
   let serverSocket = null;
   let authToken = null;
   let activePort = DEFAULT_PORT;
+  // key -> { itemKey, attachmentKey, collectionKey, createdAt }
+  const idempotency = new Map();
 
   function generateToken() {
     const bytes = new Uint8Array(32);
@@ -75,6 +78,68 @@ var ZotBatchBridge = (function () {
     return constantTimeEqual(supplied, authToken);
   }
 
+  function idempotencyFilePath() {
+    try {
+      const homeDir = Services.dirsvc.get("Home", Components.interfaces.nsIFile).path;
+      return PathUtils.join(homeDir, ".zotbatch", "bridge-idempotency.json");
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  async function loadIdempotency() {
+    const filePath = idempotencyFilePath();
+    if (!filePath) return;
+    try {
+      if (!(await IOUtils.exists(filePath))) return;
+      const parsed = JSON.parse(await IOUtils.readUTF8(filePath));
+      for (const [key, value] of Object.entries(parsed || {})) {
+        if (key && value && typeof value === "object") idempotency.set(key, value);
+      }
+    } catch (err) {
+      Zotero.logError("ZotBatchBridge: ignoring unreadable idempotency file: " + err);
+    }
+  }
+
+  async function persistIdempotency() {
+    const filePath = idempotencyFilePath();
+    if (!filePath) return;
+    try {
+      const dir = PathUtils.parent(filePath);
+      await IOUtils.makeDirectory(dir, { ignoreExisting: true });
+      const entries = Array.from(idempotency.entries()).slice(-IDEMPOTENCY_MAX_ENTRIES);
+      const payload = JSON.stringify(Object.fromEntries(entries), null, 2);
+      const tmpPath = filePath + ".tmp";
+      await IOUtils.writeUTF8(tmpPath, payload + "\n");
+      await IOUtils.move(tmpPath, filePath);
+    } catch (err) {
+      Zotero.logError("ZotBatchBridge: could not persist idempotency map: " + err);
+    }
+  }
+
+  function rememberIdempotency(key, record) {
+    if (!key) return;
+    idempotency.set(key, record);
+    while (idempotency.size > IDEMPOTENCY_MAX_ENTRIES) {
+      const oldest = idempotency.keys().next().value;
+      idempotency.delete(oldest);
+    }
+    persistIdempotency();
+  }
+
+  function replayRecord(key) {
+    const record = idempotency.get(key);
+    if (!record) return null;
+    try {
+      const libraryID = Zotero.Libraries.userLibraryID;
+      if (Zotero.Items.getByLibraryAndKey(libraryID, record.itemKey)) return record;
+      idempotency.delete(key); // the user deleted the item: allow a genuinely fresh import
+    } catch (_err) {
+      return record;
+    }
+    return null;
+  }
+
   async function ensureCollectionPath(collectionPath) {
     if (!Array.isArray(collectionPath) || collectionPath.length === 0) {
       return null;
@@ -114,9 +179,26 @@ var ZotBatchBridge = (function () {
     const attachmentMode = body.attachmentMode === "linked" ? "linked" : "stored";
     const collectionPath = Array.isArray(body.collectionPath) ? body.collectionPath : [];
     const batchTag = String(body.batchTag || "").trim();
+    const idempotencyKey = String(body.idempotencyKey || "").trim();
 
     if (!filePath) {
       return { status: 400, json: { error: "filePath is required" } };
+    }
+
+    // Idempotent replay: a retried request must return the original item, never a copy.
+    const replayed = idempotencyKey ? replayRecord(idempotencyKey) : null;
+    if (replayed) {
+      return {
+        status: 200,
+        json: {
+          ok: true,
+          duplicate: true,
+          itemKey: replayed.itemKey,
+          attachmentKey: replayed.attachmentKey,
+          attachmentMode,
+          collectionKey: replayed.collectionKey || null,
+        },
+      };
     }
 
     const exists = await IOUtils.exists(filePath);
@@ -131,60 +213,89 @@ var ZotBatchBridge = (function () {
     const item = new Zotero.Item(itemType);
     item.libraryID = libraryID;
 
-    const skipKeys = new Set(["itemType", "creators", "tags", "collections", "id"]);
-    for (const [k, v] of Object.entries(itemData)) {
-      if (skipKeys.has(k) || v === null || v === undefined || v === "") continue;
-      try {
-        item.setField(k, String(v));
-      } catch (_fieldErr) {
-        // Ignore fields unsupported by the chosen itemType.
+    let saved = false;
+    try {
+      const skipKeys = new Set(["itemType", "creators", "tags", "collections", "id"]);
+      for (const [k, v] of Object.entries(itemData)) {
+        if (skipKeys.has(k) || v === null || v === undefined || v === "") continue;
+        try {
+          item.setField(k, String(v));
+        } catch (_fieldErr) {
+          // Ignore fields unsupported by the chosen itemType.
+        }
       }
-    }
 
-    if (Array.isArray(itemData.creators) && itemData.creators.length > 0) {
-      item.setCreators(itemData.creators);
-    }
+      if (Array.isArray(itemData.creators) && itemData.creators.length > 0) {
+        item.setCreators(itemData.creators);
+      }
 
-    const tags = Array.isArray(itemData.tags) ? itemData.tags.slice() : [];
-    if (batchTag && !tags.some((t) => (typeof t === "string" ? t : t.tag) === batchTag)) {
-      tags.push({ tag: batchTag });
-    }
-    for (const t of tags) {
-      const tagStr = typeof t === "string" ? t : String(t.tag || "");
-      if (tagStr) item.addTag(tagStr);
-    }
+      const tags = Array.isArray(itemData.tags) ? itemData.tags.slice() : [];
+      if (batchTag && !tags.some((t) => (typeof t === "string" ? t : t.tag) === batchTag)) {
+        tags.push({ tag: batchTag });
+      }
+      for (const t of tags) {
+        const tagStr = typeof t === "string" ? t : String(t.tag || "");
+        if (tagStr) item.addTag(tagStr);
+      }
 
-    if (targetCollection) {
-      item.addToCollection(targetCollection.id);
-    }
+      if (targetCollection) {
+        item.addToCollection(targetCollection.id);
+      }
 
-    await item.saveTx();
+      await item.saveTx();
+      saved = true;
 
-    let attachment = null;
-    if (attachmentMode === "linked") {
-      attachment = await Zotero.Attachments.linkFromFile({
-        file: filePath,
-        parentItemID: item.id,
-        title: fileName || undefined,
-      });
-    } else {
-      attachment = await Zotero.Attachments.importFromFile({
-        file: filePath,
-        parentItemID: item.id,
-        title: fileName || undefined,
-      });
-    }
+      let attachment = null;
+      if (attachmentMode === "linked") {
+        attachment = await Zotero.Attachments.linkFromFile({
+          file: filePath,
+          parentItemID: item.id,
+          title: fileName || undefined,
+        });
+      } else {
+        attachment = await Zotero.Attachments.importFromFile({
+          file: filePath,
+          parentItemID: item.id,
+          title: fileName || undefined,
+        });
+      }
 
-    return {
-      status: 201,
-      json: {
-        ok: true,
+      const record = {
         itemKey: item.key,
         attachmentKey: attachment ? attachment.key : null,
-        attachmentMode,
         collectionKey: targetCollection ? targetCollection.key : null,
-      },
-    };
+        createdAt: new Date().toISOString(),
+      };
+      rememberIdempotency(idempotencyKey, record);
+
+      return {
+        status: 201,
+        json: {
+          ok: true,
+          duplicate: false,
+          itemKey: record.itemKey,
+          attachmentKey: record.attachmentKey,
+          attachmentMode,
+          collectionKey: record.collectionKey,
+        },
+      };
+    } catch (err) {
+      // A half-imported record is worse than a clean failure: undo the parent item so the
+      // library never keeps an item without its PDF, and so a retry starts from scratch.
+      let rolledBack = false;
+      if (saved) {
+        try {
+          await Zotero.Items.trashTx([item.id]);
+          rolledBack = true;
+        } catch (trashErr) {
+          Zotero.logError("ZotBatchBridge: failed to roll back item " + item.key + ": " + trashErr);
+        }
+      }
+      return {
+        status: 500,
+        json: { error: String(err), itemKey: saved ? item.key : null, rolledBack },
+      };
+    }
   }
 
   async function handleRollback(body) {
@@ -228,6 +339,7 @@ var ZotBatchBridge = (function () {
           version: PLUGIN_VERSION,
           zoteroVersion: typeof Zotero !== "undefined" ? Zotero.version : "unknown",
           port: activePort,
+          idempotencyEntries: idempotency.size,
         },
       };
     }
@@ -297,6 +409,15 @@ var ZotBatchBridge = (function () {
     bStream.close();
   }
 
+  function findHeaderEnd(buf) {
+    for (let i = 0; i <= buf.length - 4; i++) {
+      if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
   function handleSocketAccepted(_serv, transport) {
     const rawIn = transport.openInputStream(0, 0, 0);
     const rawOut = transport.openOutputStream(0, 0, 0);
@@ -309,15 +430,6 @@ var ZotBatchBridge = (function () {
     let totalBytes = 0;
     let headerEnd = -1;
     let contentLength = 0;
-
-    function findHeaderEnd(buf) {
-      for (let i = 0; i <= buf.length - 4; i++) {
-        if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) {
-          return i;
-        }
-      }
-      return -1;
-    }
 
     function concatChunks() {
       const out = new Uint8Array(totalBytes);
@@ -397,6 +509,25 @@ var ZotBatchBridge = (function () {
   }
 
   return {
+    // Exposed for the Node test suite only; the plugin never calls these itself.
+    _internals: {
+      checkAuth: verifyAuth,
+      findHeaderEnd,
+      handleImportItem,
+      handleRollback,
+      ensureCollectionPath,
+      loadIdempotency,
+      setToken(token) {
+        authToken = token;
+      },
+      resetIdempotency() {
+        idempotency.clear();
+      },
+      idempotencySize() {
+        return idempotency.size;
+      },
+    },
+
     async start(port = DEFAULT_PORT) {
       if (serverSocket) return;
       // 2026-12-09 审核 C3：端口被占时旧版直接 reject ⇒ 插件「装了但没工作」，只在日志留一行。
@@ -418,6 +549,7 @@ var ZotBatchBridge = (function () {
           serverSocket = sock;
           activePort = candidate;
           authToken = generateToken();
+          await loadIdempotency();
           await persistTokenFile(activePort, authToken);
           Zotero.debug("ZotBatchBridge listening on http://127.0.0.1:" + activePort);
           if (offset > 0) {
