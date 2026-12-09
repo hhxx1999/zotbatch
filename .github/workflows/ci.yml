@@ -8,12 +8,19 @@ on:
 
 jobs:
   test:
+    # 2026-12-09：macOS runner 在免费额度里按 10× 计费、且常排不到机器（实测 15 分钟被 cancelled、steps 为空）。
+    #   PR 上跳过 macOS（否则 PR 状态永远红），main 的 push 上仍跑满 —— 覆盖不丢，信号不脏。
+    if: matrix.only_main != true || github.event_name == 'push'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.12", "3.13"]
+        include:
+          - { os: macos-latest, python-version: "3.10", only_main: true }
+          - { os: macos-latest, python-version: "3.12", only_main: true }
+          - { os: macos-latest, python-version: "3.13", only_main: true }
 
     steps:
       - uses: actions/checkout@v4
