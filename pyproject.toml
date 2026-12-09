@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zotbatch"
-version = "0.1.1"
+version = "0.1.2"
 description = "Agent-first batch PDF importer for Zotero 7/8+ with multi-source metadata resolution, nested collection mapping, Stored/Linked support, and MCP integration."
 readme = "README.md"
 license = { file = "LICENSE" }
