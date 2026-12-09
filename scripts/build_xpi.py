@@ -108,7 +108,9 @@ def build_xpi(repo_root: Path | None = None, output_path: Path | None = None) ->
             info.external_attr = _FIXED_ATTR
             zf.writestr(
                 info,
-                (src_dir / rel).read_bytes(),
+                # 2026-12-10：Windows + core.autocrlf=true 时，工作树是 CRLF、仓库 blob 是 LF，
+                #   直接打工作树会让「同一 commit 在不同机器上产出不同 sha256」。先归一化成 LF 再打。
+                (src_dir / rel).read_bytes().replace(b"\r\n", b"\n"),
                 compress_type=zipfile.ZIP_DEFLATED,
                 compresslevel=_COMPRESS_LEVEL,
             )
