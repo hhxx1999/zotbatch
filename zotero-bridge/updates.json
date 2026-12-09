@@ -1,0 +1,18 @@
+{
+  "addons": {
+    "zotbatch-bridge@zotbatch.dev": {
+      "updates": [
+        {
+          "version": "0.1.3",
+          "update_link": "https://github.com/hhxx1999/zotbatch/releases/download/v0.1.3/zotbatch-bridge.xpi",
+          "applications": {
+            "zotero": {
+              "strict_min_version": "7.0",
+              "strict_max_version": "10.*"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

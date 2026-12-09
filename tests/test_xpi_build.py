@@ -26,6 +26,8 @@ def test_build_xpi_creates_valid_zotero_7_8_archive(tmp_path: Path) -> None:
         # 2026-12-10 真机装不上：Zotero 10.0.10 拒绝 strict_max_version="*"（不是合法版本号）；
         #   官方要求 x.x.*（docs/support/dev/zotero_7_for_developers）。改 10.*，与实测版本对齐。
         assert z_app["strict_max_version"] == "10.*"
+        # 2026-12-10 真机日志：Zotero 10 要求 update_url 必填，缺了直接判 manifest 无效
+        assert z_app["update_url"].startswith("https://"), "applications.zotero.update_url 必填"
         server_js = zf.read("bridge-server.js").decode("utf-8")
         # Security invariant: strictly loopback-only socket binding
         assert re.search(r"sock\.init\(\s*\w+\s*,\s*true\s*,\s*-1\s*\)", server_js), "bridge 必须只绑 loopback（init 第二参 true）"
