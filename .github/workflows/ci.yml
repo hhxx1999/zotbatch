@@ -7,21 +7,53 @@ on:
     branches: ["main"]
 
 jobs:
+  # PR 与 main 都跑：Linux + Windows × 3 个 Python
   test:
-    # 2026-12-09：macOS runner 在免费额度里按 10× 计费、且常排不到机器（实测 15 分钟被 cancelled、steps 为空）。
-    #   PR 上跳过 macOS（否则 PR 状态永远红），main 的 push 上仍跑满 —— 覆盖不丢，信号不脏。
-    if: matrix.only_main != true || github.event_name == 'push'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.12", "3.13"]
-        include:
-          - { os: macos-latest, python-version: "3.10", only_main: true }
-          - { os: macos-latest, python-version: "3.12", only_main: true }
-          - { os: macos-latest, python-version: "3.13", only_main: true }
+    steps:
+      - uses: actions/checkout@v4
 
+      - name: Install uv (with Python ${{ matrix.python-version }})
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      # 2026-12-09：改用锁文件安装（原 `pip install -e .[dev]` 每次装最新 ⇒ 依赖漂移会让 CI 无缘无故变红）
+      - name: Sync locked dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Lint with ruff
+        run: uv run --no-sync ruff check src tests scripts
+
+      - name: Type check with mypy
+        run: uv run --no-sync mypy src
+
+      - name: Run pytest
+        run: uv run --no-sync pytest
+
+      # 2026-12-09：bridge-server.js 会写用户的 Zotero 库，必须有自己的测试
+      - name: Run Bridge plugin tests (Node)
+        run: node --test zotero-bridge/test/bridge.test.js
+
+      - name: Build & verify Zotero Bridge XPI
+        run: uv run --no-sync python scripts/build_xpi.py
+
+  # macOS 只在 main 的 push 上跑：免费额度里它是 10× 计费、且常排不到机器
+  #   （2026-12-09 实测：PR 上排队 15 分钟被 cancelled、steps 为空 ⇒ 把 PR 状态拖红）。
+  #   注意：job 级 if 不能用 matrix 上下文，所以单独拆一个 job，而不是在矩阵里加开关。
+  test-macos:
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
 
