@@ -7,7 +7,7 @@ import json
 import pytest
 
 from zotbatch.importers.bridge import BridgeImporter
-from zotbatch.models import MetadataRecord, PlanItem, ResolvedEntry, ScanRecord
+from zotbatch.models import MetadataRecord, PlanItem, ScanRecord
 from zotbatch.planner import build_import_plan
 from zotbatch.zotero_local import ZoteroLocalClient
 
