@@ -53,6 +53,8 @@ flowchart LR
 | One-command batch rollback to Trash | **Yes** | Manual via batch tag | N/A |
 | Requires Zotero running | Yes | Yes | No (offline) |
 
+> Looking for a DOI-list → OA PDF → Zotero pipeline? See [`examples/literature-pipeline`](./examples/literature-pipeline).
+
 ---
 
 ## Quickstart
@@ -64,6 +66,8 @@ pip install -e .
 # Optional faster PDF parser (PyMuPDF):
 pip install -e ".[fast]"
 ```
+
+> **Not yet on PyPI.** Install from source: `pip install git+https://github.com/hhxx1999/zotbatch@main`
 
 ### 2. (Optional) Build & Install the Zotero 7/8 Bridge Plugin
 

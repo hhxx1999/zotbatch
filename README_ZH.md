@@ -59,6 +59,8 @@ flowchart LR
 | 一键按批次安全回滚至回收站 | **支持** | 按批次标签手动删 | 不适用 |
 | 是否要求 Zotero 正在运行 | 是 | 是 | 否（离线可用） |
 
+> 需要「DOI 清单 → OA PDF → Zotero 入库」的完整脚本？见 [`examples/literature-pipeline`](./examples/literature-pipeline)。
+
 ---
 
 ## 快速开始
@@ -70,6 +72,8 @@ pip install -e .
 # 可选：安装 PyMuPDF 加速 PDF 文本解析
 pip install -e ".[fast]"
 ```
+
+> **尚未发布到 PyPI。** 从源码安装：`pip install git+https://github.com/hhxx1999/zotbatch@main`
 
 ### 2. （推荐）构建并安装轻量 Zotero 7/8 Bridge 插件
 
