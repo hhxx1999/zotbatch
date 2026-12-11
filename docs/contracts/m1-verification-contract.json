@@ -1,0 +1,101 @@
+{
+  "contract_id": "zotbatch-m1-0.1.5-r2",
+  "frozen_at": "2026-12-10T19:45:00+08:00",
+  "supersedes": "zotbatch-m1-0.1.5 (sha16=d8dad36b1793ef6b)",
+  "baseline_commit": "07bf04ad63215b9a1c91b0874b2890f6c9f036ca",
+  "scope_definition": "M1 = No New Write Endpoints (read-only Zotero Local API inspection with 30s default timeout, limit=50 pagination, 1x read retry, structured diagnostics, progressive annotation fetch + library health + multi-source search & OA fetch + read-only organize plan + Obsidian-compatible KB vault projection & FTS5 trigram index + MCP/SKILL integration). Zero changes to zotero-bridge/ relative to baseline_commit.",
+  "local_api_resilience": {
+    "default_timeout_seconds": 30.0,
+    "timeout_overrides": ["--timeout", "ZOTBATCH_ZOTERO_TIMEOUT"],
+    "default_page_limit": 50,
+    "read_get_retries": 1,
+    "structured_error_fields": ["url", "start", "pages_fetched", "elapsed", "timeout", "attempts", "cause"],
+    "progressive_annotations": "library health / library list / organize plan default to include_annotations=False (reads /collections, /items/top, /items?itemType=attachment only); kb sync fetches PDF annotations on demand per PDF attachment via /items/{attachmentKey}/children."
+  },
+  "versioning_policy": {
+    "python_package_version": "0.1.5",
+    "python_version_source": "pyproject.toml (read via importlib.metadata.version with 0.1.5 fallback)",
+    "bridge_xpi_version": "0.1.4",
+    "independent_evolution": true,
+    "bridge_license": "AGPL-3.0-or-later (obligations and uninstall path documented; XPI untouched in M1)",
+    "zotero_compatibility_statement": "Compatible with Zotero 7.0+; Bridge XPI manifest strict_max_version='10.*' retained untouched (author tested install on Zotero 10.0.10 per commit d0412b0)."
+  },
+  "state_directories": {
+    "global_bridge_state": "~/.zotbatch/ (bridge-token.json, bridge-idempotency.json — unchanged)",
+    "batch_work_dir": "Path.cwd()/.zotbatch (overridable via --work-dir — unchanged)",
+    "kb_state_dir": "Configurable per vault via --state-dir, default '<vault>/../.zotbatch-kb' (contains kb.sqlite and aliases.json; strictly outside vault root; unaffected by vault .gitignore/.zotignore)"
+  },
+  "field_sot_matrix": {
+    "bibliographic_metadata": "Zotero (overwrites managed block & zot_* YAML keys on kb sync)",
+    "collections_and_tags": "Zotero (overwrites MOCs & zot_collections/zot_tags on kb sync)",
+    "pdf_attachments_and_annotations": "Zotero (overwrites managed annotations block on kb sync; PDFs never raw-copied to storage/)",
+    "reading_notes_and_custom_links": "Vault Markdown (outside managed blocks; 100% read-only for kb sync)",
+    "custom_yaml_frontmatter_non_zot": "Vault Markdown (preserved byte-for-byte on kb sync)",
+    "search_index_and_alias_history": "kb_state_dir (derived, rebuildable cache outside vault)"
+  },
+  "primary_key_policy": {
+    "default_filename": "papers/<ZOTERO_ITEM_KEY>.md",
+    "fallback_filename": "papers/sha_<sha256[:12]>.md",
+    "fallback_trigger": "ONLY when a Zotero record is defensively missing 'key'",
+    "citekey_stability": "Human-readable citekey stored in zot_citekey and YAML aliases; historical citekeys persisted in state_dir/aliases.json so renaming metadata never changes file paths or breaks MOC links"
+  },
+  "paywall_policy_m1_option_a": {
+    "selected_option": "A",
+    "oa_waterfall": ["arxiv", "pmc", "openalex_oa", "unpaywall", "optional_allowlisted_pdf_hook"],
+    "paywall_handling": "Tag with 'zotbatch:needs-pdf'. Metadata-only Zotero write supported via connector (/connector/saveItems without saveAttachment) or bibtex export; bridge backend marks paywalled no-PDF items as deferred_no_pdf because M1 adds no new bridge write endpoints. Dedicated 'Needs PDF' collection creation/assignment deferred to M2."
+  },
+  "dedup_policy": {
+    "auto_skip_only_on": ["exact_doi", "exact_arxiv_id", "exact_pdf_sha256"],
+    "title_similarity_behavior": "Mark 'possible_duplicate' only; NEVER auto-merge or auto-skip title-similar papers (preserves preprint + published pairs)."
+  },
+  "pdf_hook_security": {
+    "default_enabled": false,
+    "required_flag": "--allow-pdf-hook",
+    "required_allowlist_env": "ZOTBATCH_PDF_HOOK_ALLOWLIST",
+    "shell_true_forbidden": true,
+    "audit_logging_required": true
+  },
+  "gates": [
+    {
+      "id": "G1",
+      "name": "Read-only library inspection, taxonomy health & timeout resilience",
+      "pass_criteria": "Reads Zotero nested collections, top-level items, and attachments via Local API (default timeout=30s, limit=50, 1x read retry with backoff); library health skips PDF annotations while kb sync fetches annotations on demand per PDF attachment; produces read-only taxonomy health report without mutating Zotero.",
+      "must_fail_counterexample": "(1) Malformed/non-200 or truncated Zotero Local API response MUST raise structured ZoteroLocalAPIError or set truncated=true; (2) Slow server sleeping past timeout MUST retry once and raise structured ZoteroLocalAPIError carrying url, start, pages_fetched, elapsed, timeout, attempts (NEVER bare TimeoutError)."
+    },
+    {
+      "id": "G2",
+      "name": "Multi-source search, strict dedup, OA waterfall & Option A paywall tagging",
+      "pass_criteria": "Deduplicates search results across OpenAlex/CrossRef/arXiv; exact DOI/arXiv skips duplicates; OA papers download PDF legally; paywalled papers receive 'zotbatch:needs-pdf' tag (metadata-only write via connector / bibtex export, or deferred_no_pdf under bridge); title-similar papers are marked 'possible_duplicate' and NOT merged.",
+      "must_fail_counterexample": "Two papers with near-identical titles but no shared DOI/arXiv ID (e.g., preprint vs published journal version) MUST NOT be auto-merged or skipped; if auto-merged, gate FAILS."
+    },
+    {
+      "id": "G3",
+      "name": "PDF Hook allowlist & opt-in security gate",
+      "pass_criteria": "External ZOTBATCH_PDF_HOOK runs ONLY when --allow-pdf-hook is explicitly passed AND executable basename matches ZOTBATCH_PDF_HOOK_ALLOWLIST (no shell=True), recording command & exit code in audit report.",
+      "must_fail_counterexample": "Running with ZOTBATCH_PDF_HOOK set while omitting --allow-pdf-hook OR using an executable not in ZOTBATCH_PDF_HOOK_ALLOWLIST MUST be rejected with explicit security error."
+    },
+    {
+      "id": "G4",
+      "name": "Stable primary key, lossless managed blocks & scoped broken-link audit",
+      "pass_criteria": "After author/year/title edits and re-running `kb sync`: file remains papers/<ITEM_KEY>.md, old citekey stays in YAML aliases and state_dir/aliases.json, user/Agent reading notes and custom non-zot_* YAML keys are preserved byte-for-byte, and user-owned future links like [[待写-机理分析]] pass validation with hint only (zero error).",
+      "must_fail_counterexample": "Injecting a broken wiki-link to a nonexistent key inside a MOC file or inside a card's <!-- zotbatch:managed:start/end --> block MUST cause the vault link validator to report an ERROR (FAIL)."
+    },
+    {
+      "id": "G5",
+      "name": "Chinese FTS5 trigram hard-fail, <3-char LIKE fallback & isolated state_dir",
+      "pass_criteria": "kb.sqlite and aliases.json live inside independent state_dir (0 .sqlite files inside vault); 4-char/3-char Chinese queries match via FTS5 trigram, 2-char Chinese queries match via parameterized LIKE fallback, and English queries match.",
+      "must_fail_counterexample": "(1) Placing state_dir inside vault MUST be rejected/flagged as violation; (2) Injecting an unsupported tokenizer via tokenizer_factory/tokenizer parameter MUST raise a hard RuntimeError citing SQLite >= 3.34 and NEVER silently fall back to unicode61."
+    },
+    {
+      "id": "G6",
+      "name": "No new write endpoints, frozen contract sha16 guard, version consistency, SKILL budget & CI hygiene",
+      "pass_criteria": "git diff 07bf04ad63215b9a1c91b0874b2890f6c9f036ca -- zotero-bridge/ is empty; automated test asserts exact sha16 of frozen contract file; existing 5 MCP tools remain backward-compatible; organize exposes read-only plan only (no organize apply/undo or items/create in CLI or MCP); Python version unified at 0.1.5 while XPI stays 0.1.4; skill/zotbatch/SKILL.md <= 6144 bytes; ruff, mypy, pytest, node --test, build_xpi all PASS.",
+      "must_fail_counterexample": "Invoking CLI `organize apply` / `organize undo` or MCP `zotbatch_organize_apply` / `zotbatch_items_create`, or mutating 1 byte of the frozen contract file, MUST FAIL."
+    }
+  ],
+  "independent_verification_handoff": {
+    "implementer_self_signoff_forbidden": true,
+    "verifier": "Independent reviewer outside this execution (DSH / user)",
+    "stop_gate": "Halt immediately after M1 delivery and verification handoff. Do not begin M2 until M1 contract passes independent verification and real-machine Zotero inspection."
+  }
+}

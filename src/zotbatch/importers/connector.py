@@ -68,45 +68,55 @@ class ConnectorImporter(BaseImporter):
         z_item["id"] = connector_item_id
 
         # Step 1: Create parent bibliographic item
+        uri = item.metadata.url
+        if not uri and item.file_path:
+            uri = f"file:///{Path(item.file_path).resolve().as_posix()}"
+        if not uri and item.metadata.doi:
+            uri = f"https://doi.org/{item.metadata.doi}"
+        if not uri:
+            uri = "https://zotbatch.local/item"
+
         save_status, _ = self._post_json(
             "/connector/saveItems",
             {
                 "sessionID": session_id,
-                "uri": item.metadata.url or f"file:///{Path(item.file_path).resolve().as_posix()}",
+                "uri": uri,
                 "items": [z_item],
             },
         )
         if save_status not in {200, 201}:
             raise RuntimeError(f"Connector saveItems failed with HTTP {save_status}")
 
-        # Step 2: Upload raw PDF binary as child attachment
-        pdf_path = Path(item.file_path)
-        pdf_bytes = pdf_path.read_bytes()
-        # HTTP headers require ASCII/Latin-1; ensure_ascii=True escapes CJK safely for JSON.parse()
-        x_meta = json.dumps(
-            {
-                "sessionID": session_id,
-                "parentItemID": connector_item_id,
-                "title": pdf_path.name,
-                "url": "",
-            },
-            ensure_ascii=True,
-        )
-        att_req = urllib.request.Request(
-            f"{self.base_url}/connector/saveAttachment",
-            data=pdf_bytes,
-            headers={
-                "Content-Type": "application/pdf",
-                "Content-Length": str(len(pdf_bytes)),
-                "X-Metadata": x_meta,
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(att_req, timeout=self.timeout) as resp:  # noqa: S310
-            if resp.status not in {200, 201}:
-                raise RuntimeError(f"Connector saveAttachment failed with HTTP {resp.status}")
-
-        note = "Imported via Zotero Local Connector (saved to active collection)"
+        # Step 2: Upload raw PDF binary only when a local file is present (supports metadata-only paywall items)
+        if item.file_path:
+            pdf_path = Path(item.file_path)
+            pdf_bytes = pdf_path.read_bytes()
+            # HTTP headers require ASCII/Latin-1; ensure_ascii=True escapes CJK safely for JSON.parse()
+            x_meta = json.dumps(
+                {
+                    "sessionID": session_id,
+                    "parentItemID": connector_item_id,
+                    "title": pdf_path.name,
+                    "url": "",
+                },
+                ensure_ascii=True,
+            )
+            att_req = urllib.request.Request(
+                f"{self.base_url}/connector/saveAttachment",
+                data=pdf_bytes,
+                headers={
+                    "Content-Type": "application/pdf",
+                    "Content-Length": str(len(pdf_bytes)),
+                    "X-Metadata": x_meta,
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(att_req, timeout=self.timeout) as resp:  # noqa: S310
+                if resp.status not in {200, 201}:
+                    raise RuntimeError(f"Connector saveAttachment failed with HTTP {resp.status}")
+            note = "Imported via Zotero Local Connector (saved to active collection)"
+        else:
+            note = "Imported metadata-only via Zotero Local Connector (no PDF attached; saved to active collection)"
         if item.collection_path:
             note += "; note: nested collection_path requires --backend bridge"
 

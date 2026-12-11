@@ -1,56 +1,39 @@
 ---
 name: zotbatch
-description: Batch import local literature PDFs (English, Chinese, arXiv, no-DOI, scanned) into Zotero 7/8+ with dry-run deduplication, nested collection mapping, Stored/Linked attachments, JSON/Markdown audit reports, and batch rollback. Use when the user asks to bulk import PDFs into Zotero, organize a folder of papers into Zotero collections, deduplicate PDFs before importing, or troubleshoot Zotero batch ingestion. Do not use for single-paper translation, citation style formatting inside Word, or directly editing zotero.sqlite.
+description: Batch import PDFs, inspect Zotero 7+ libraries, search open scholarly APIs (OpenAlex/CrossRef/arXiv), fetch legal OA PDFs, produce read-only taxonomy organize diffs, and project Zotero into an Obsidian-compatible Markdown knowledge base with Chinese FTS5 trigram search. Use when the user asks to bulk import PDFs into Zotero, query Zotero collections/annotations, fetch papers by DOI/title/topic, audit Zotero library health, plan Zotero organization, or sync/search a Zotero Obsidian knowledge base. Do not use for direct zotero.sqlite edits, bypassing paywalls, or running unapproved organize writes.
 ---
 
-# ZotBatch — Agent-First Zotero 7/8+ Batch PDF Importer
+# ZotBatch (v0.1.5 / M1) — Agent-First Zotero 7+ CLI & MCP Bridge
 
 ## Core Safety Rules
-1. **Never edit `zotero.sqlite` directly.** Always write via `zotbatch` backends (`bridge`, `connector`, or `bibtex`).
-2. **Dry-run first.** Always run `zotbatch run <dir> --json` (which defaults to dry-run) or `scan -> resolve -> plan` before passing `--execute`.
-3. **Inspect `needs_review` items.** Surface low-confidence or scanned PDFs to the user before importing them with `--include-review`.
-4. **Preserve rollback traceability.** Record the returned `batch_id` (`zotbatch:batch-<id>`) so the user can revert cleanly via `zotbatch rollback <batch_id>`.
+1. **Never edit `zotero.sqlite` directly.** Use `zotbatch` CLI or MCP only.
+2. **Dry-run first.** `zotbatch run`, `zotbatch fetch`, and MCP `zotbatch_import` / `zotbatch_fetch` default to `dry_run=true`.
+3. **No new write endpoints in M1.** `organize` only supports read-only `plan` (`organize apply`/`undo` arrive in M2). Never invent write routes.
+4. **Strict dedup & legal OA only.** Only exact DOI/arXiv/SHA-256 auto-skips; title-similar items are flagged `possible_duplicate` (never auto-merged). Paywalled items receive tag `zotbatch:needs-pdf`. Never enable `ZOTBATCH_PDF_HOOK` without explicit user `--allow-pdf-hook` and `ZOTBATCH_PDF_HOOK_ALLOWLIST`.
+5. **Respect Field-Level SoT.** In the Obsidian KB vault (`papers/<ITEM_KEY>.md`), Zotero owns managed blocks & `zot_*` YAML; user/Agent reading notes outside managed blocks are never overwritten. Keep KB `state_dir` strictly outside the vault (`<vault>/../.zotbatch-kb`).
 
-## Standard Workflow
+## Workflow Routing
 
-### Step 1: Check Zotero Connectivity
-```bash
-zotbatch status --json
-```
-- If `zotbatch_bridge.reachable` is `true`: use `--backend bridge` (full support for nested collections, `stored` + `linked` modes, and rollback).
-- If only `zotero_connector.reachable` is `true` and user wants `stored` mode: use `--backend connector`.
-- If Zotero is offline or user wants portable review: use `--backend bibtex`.
+1. **Connectivity check**: `zotbatch status --json` (or MCP `zotbatch_status`).
+2. **Batch import local PDFs**: `zotbatch run "<PDF_DIR>" --mode stored|linked --json` → review → `--execute --backend bridge|connector|bibtex --resume`.
+3. **Inspect Zotero & taxonomy health (read-only)**:
+   - `zotbatch library collections --json` / `zotbatch library list --query "..." --json`
+   - `zotbatch library health --json`
+4. **Search & fetch papers by DOI / title / topic**:
+   - `zotbatch search "<query>" --limit 10 -o candidates.json --json`
+   - `zotbatch fetch --from-file candidates.json --json` (dry-run) → confirm → `--execute --backend connector|bibtex|bridge`
+5. **Plan Zotero reorganization (read-only diff in M1)**:
+   - `zotbatch organize plan proposals.json --json` (default additive-only; removals require `--allow-move`).
+6. **Obsidian Knowledge Base (3-tier progressive disclosure)**:
+   - Sync: `zotbatch kb sync "<VAULT_DIR>" --json` (state defaults to `<VAULT_DIR>/../.zotbatch-kb`)
+   - L1 Overview: `zotbatch kb overview "<VAULT_DIR>" --json`
+   - L2 Search (FTS5 trigram + <3-char CJK LIKE): `zotbatch kb query "<VAULT_DIR>" "<query>" --json`
+   - L3 Read card: `zotbatch kb read "<VAULT_DIR>" "<ITEM_KEY_OR_ALIAS>" --section all|managed|notes --json`
+   - Audit links: `zotbatch kb validate "<VAULT_DIR>" --json`
 
-### Step 2: Dry-Run Plan & Dedup Preview
-```bash
-zotbatch run "<PDF_DIR>" \
-  --mode stored \
-  --root-collection "Inbox/Batch" \
-  --json
-```
-Optional flags:
-- `--mode linked` (for WebDAV / OneDrive / Jianguoyun linked folders — requires `bridge` or `bibtex`)
-- `--offline` (disable online CrossRef/OpenAlex/arXiv/PubMed lookups)
-- `--llm` (enable opt-in OpenAI-compatible LLM extraction for no-DOI/Chinese/scanned PDFs when `ZOTBATCH_LLM_BASE_URL` and `ZOTBATCH_LLM_API_KEY` are set)
-
-### Step 3: Execute After User Confirmation
-```bash
-zotbatch run "<PDF_DIR>" \
-  --execute \
-  --backend bridge \
-  --mode stored \
-  --root-collection "Inbox/Batch" \
-  --resume \
-  --json
-```
-
-### Step 4: Rollback (If Needed)
-```bash
-zotbatch rollback <batch_id> --dry-run --json
-zotbatch rollback <batch_id> --json
-```
+Full flags, MCP tool list, and JSON schemas: see [references/m1-commands.md](./references/m1-commands.md).
 
 ## Exit Codes
-- `0`: All actionable items succeeded with zero failures or review warnings.
-- `2`: Completed with partial warnings (`needs_review` or `failed` items present — inspect JSON report).
-- `1`: Fatal CLI, file, or backend connectivity error.
+- `0`: Clean success.
+- `2`: Partial / warnings (`needs_review`, `failed`, `truncated`, blocked moves, or managed/MOC link errors).
+- `1`: Fatal CLI, security policy, or SQLite/connectivity error.

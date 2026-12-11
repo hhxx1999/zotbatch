@@ -1,11 +1,8 @@
 """Pure-Python stdio MCP (Model Context Protocol) server for zotbatch.
 
-Implements JSON-RPC 2.0 over stdio with zero extra dependencies, exposing:
-- zotbatch_status: Check Zotero Local API, Connector, and Bridge reachability
-- zotbatch_scan: Recursively scan a folder of PDFs and extract identifiers
-- zotbatch_plan: End-to-end dry-run (scan + resolve + dedup plan)
-- zotbatch_import: Execute an ImportPlan via bridge, connector, or bibtex backend
-- zotbatch_rollback: Roll back a previously imported batch via the Bridge plugin
+Implements JSON-RPC 2.0 over stdio with zero extra dependencies.
+Preserves all 5 v0.1 tools cleanly and adds M1 read-only, search/fetch, organize-plan,
+and Obsidian KB progressive-disclosure tools (zero new Bridge write endpoints).
 """
 
 from __future__ import annotations
@@ -16,19 +13,32 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from zotbatch import __version__
+from zotbatch.discovery import (
+    CandidatePaper,
+    build_fetch_plan,
+    resolve_literature_inputs,
+    search_literature,
+)
 from zotbatch.importers.bibtex import BibtexImporter
 from zotbatch.importers.bridge import BridgeImporter
 from zotbatch.importers.connector import ConnectorImporter
+from zotbatch.kb import kb_overview, kb_read, kb_search, sync_kb_vault, validate_vault
 from zotbatch.models import AttachmentMode, ImportPlan
+from zotbatch.organizer import OrganizeProposal, build_organize_plan
 from zotbatch.planner import build_import_plan
 from zotbatch.providers import MetadataResolver, ResolverConfig
 from zotbatch.reporter import write_json
 from zotbatch.scanner import scan_directory
-from zotbatch.zotero_local import ZoteroLocalClient
+from zotbatch.zotero_local import (
+    ZoteroLocalAPIError,
+    ZoteroLocalClient,
+    compute_library_health,
+)
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    # --- Existing 5 v0.1 tools (100% backward compatible) ---
     {
         "name": "zotbatch_status",
         "description": "Check whether Zotero desktop Local API (23119), Connector, and ZotBatch Bridge plugin (23120) are reachable.",
@@ -64,10 +74,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "path": {"type": "string", "description": "Absolute path to PDF file or directory"},
                 "mode": {"type": "string", "enum": ["stored", "linked"], "default": "stored"},
                 "root_collection": {"type": "string"},
-                "offline": {"type": "boolean", "default": False, "description": "Disable online CrossRef/OpenAlex/arXiv lookups"},
-                "enable_llm": {"type": "boolean", "default": False, "description": "Enable opt-in LLM fallback for low-confidence PDFs"},
+                "offline": {"type": "boolean", "default": False},
+                "enable_llm": {"type": "boolean", "default": False},
                 "min_confidence": {"type": "number", "default": 0.40},
-                "output_plan_path": {"type": "string", "description": "Optional file path to persist import-plan.json"},
+                "output_plan_path": {"type": "string"},
             },
         },
     },
@@ -78,11 +88,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "type": "object",
             "required": ["plan_path"],
             "properties": {
-                "plan_path": {"type": "string", "description": "Path to import-plan.json"},
+                "plan_path": {"type": "string"},
                 "backend": {"type": "string", "enum": ["bridge", "connector", "bibtex"], "default": "bridge"},
                 "dry_run": {"type": "boolean", "default": True},
                 "include_review": {"type": "boolean", "default": False},
-                "output_dir": {"type": "string", "description": "Output directory when backend='bibtex'"},
+                "output_dir": {"type": "string"},
                 "bridge_url": {"type": "string"},
                 "zotero_url": {"type": "string"},
             },
@@ -95,9 +105,149 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "type": "object",
             "required": ["batch_id"],
             "properties": {
-                "batch_id": {"type": "string", "description": "Batch ID or full zotbatch:batch-<id> tag"},
+                "batch_id": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": True},
                 "bridge_url": {"type": "string"},
+            },
+        },
+    },
+    # --- M1 Read-Only, Search/Fetch, Organize-Plan & KB Progressive Disclosure tools ---
+    {
+        "name": "zotbatch_library_query",
+        "description": "Read-only query against Zotero Local API returning nested collections, items, attachments, and PDF annotations.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "collection": {"type": "string"},
+                "tag": {"type": "string"},
+                "item_type": {"type": "string"},
+                "limit": {"type": "integer", "default": 50},
+                "zotero_url": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "zotbatch_library_health",
+        "description": "Read-only taxonomy health audit (skips PDF annotations; reports uncollected items, empty collections, singleton tags, possible duplicate titles, missing PDFs).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "zotero_url": {"type": "string"},
+                "timeout": {"type": "number", "description": "Local API timeout in seconds (default 30)"},
+            },
+        },
+    },
+    {
+        "name": "zotbatch_search",
+        "description": "Search OpenAlex, CrossRef, and arXiv with strict DOI/arXiv deduplication (title-similar items flagged possible_duplicate, never merged).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["query"],
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer", "default": 10},
+                "year_from": {"type": "integer"},
+                "sources": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    },
+    {
+        "name": "zotbatch_fetch",
+        "description": "Resolve DOIs/arXiv IDs/titles, check Zotero dedup, run legal OA PDF waterfall, and plan/import (dry_run=true by default; paywalled items tagged zotbatch:needs-pdf).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "inputs": {"type": "array", "items": {"type": "string"}},
+                "candidates": {"type": "array", "items": {"type": "object"}},
+                "backend": {"type": "string", "enum": ["bridge", "connector", "bibtex"], "default": "connector"},
+                "mode": {"type": "string", "enum": ["stored", "linked"], "default": "stored"},
+                "root_collection": {"type": "string"},
+                "download_dir": {"type": "string"},
+                "dry_run": {"type": "boolean", "default": True},
+                "allow_pdf_hook": {"type": "boolean", "default": False},
+                "zotero_url": {"type": "string"},
+                "bridge_url": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "zotbatch_organize_plan",
+        "description": "Read-only Declarative Taxonomy Diff validator against Zotero snapshot (blocks removals unless allow_move=true; does NOT mutate Zotero).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["proposals"],
+            "properties": {
+                "proposals": {"type": "array", "items": {"type": "object"}},
+                "allow_move": {"type": "boolean", "default": False},
+                "zotero_url": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "zotbatch_kb_sync",
+        "description": "Project Zotero library idempotently into an Obsidian-compatible Markdown vault + external SQLite FTS5 trigram index (fetches PDF annotations on demand; preserves user notes byte-for-byte).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["vault_dir"],
+            "properties": {
+                "vault_dir": {"type": "string"},
+                "state_dir": {"type": "string"},
+                "include_annotations": {"type": "boolean", "default": True},
+                "zotero_url": {"type": "string"},
+                "timeout": {"type": "number", "description": "Local API timeout in seconds (default 30)"},
+            },
+        },
+    },
+    {
+        "name": "zotbatch_kb_overview",
+        "description": "L1 progressive disclosure: return KB paper count, collections, and top tags without loading paper bodies.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["vault_dir"],
+            "properties": {
+                "vault_dir": {"type": "string"},
+                "state_dir": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "zotbatch_kb_search",
+        "description": "L2 progressive disclosure: search KB via FTS5 trigram (>=3 chars) or parameterized LIKE (<3 chars CJK).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["vault_dir", "query"],
+            "properties": {
+                "vault_dir": {"type": "string"},
+                "query": {"type": "string"},
+                "state_dir": {"type": "string"},
+                "limit": {"type": "integer", "default": 10},
+            },
+        },
+    },
+    {
+        "name": "zotbatch_kb_read",
+        "description": "L3 progressive disclosure: read a paper card (all, managed, or notes section) by Zotero Item Key or any historical Citekey alias.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["vault_dir", "identifier"],
+            "properties": {
+                "vault_dir": {"type": "string"},
+                "identifier": {"type": "string"},
+                "state_dir": {"type": "string"},
+                "section": {"type": "string", "enum": ["all", "managed", "notes"], "default": "all"},
+            },
+        },
+    },
+    {
+        "name": "zotbatch_kb_validate",
+        "description": "Audit Obsidian vault managed/MOC broken links and state_dir isolation (user-owned future links are hints only).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["vault_dir"],
+            "properties": {
+                "vault_dir": {"type": "string"},
+                "state_dir": {"type": "string"},
             },
         },
     },
@@ -109,11 +259,11 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     if name == "zotbatch_status":
         z_client = ZoteroLocalClient(base_url=arguments.get("zotero_url"))
         connector_ok = z_client.ping_connector()
-        idx = z_client.fetch_dedup_index(limit=1, max_pages=1)
+        local_ok, local_err = z_client.probe()
         bridge = BridgeImporter(base_url=arguments.get("bridge_url"))
         bridge_ok, bridge_info = bridge.health()
         return {
-            "zotero_local_api": {"url": z_client.base_url, "reachable": idx.reachable, "error": idx.error},
+            "zotero_local_api": {"url": z_client.base_url, "reachable": local_ok, "error": local_err},
             "zotero_connector": {"url": z_client.base_url, "reachable": connector_ok},
             "zotbatch_bridge": {"url": bridge.base_url, "reachable": bridge_ok, "info": bridge_info},
         }
@@ -183,6 +333,117 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             dry_run=bool(arguments.get("dry_run", True)),
         )
 
+    if name == "zotbatch_library_query":
+        client = ZoteroLocalClient(base_url=arguments.get("zotero_url"), timeout=arguments.get("timeout"))
+        snap = client.fetch_library_snapshot(include_annotations=bool(arguments.get("include_annotations", False)))
+        items = client.query_items(
+            snap,
+            query=arguments.get("query"),
+            collection=arguments.get("collection"),
+            tag=arguments.get("tag"),
+            item_type=arguments.get("item_type"),
+            limit=int(arguments.get("limit", 50)),
+        )
+        return {
+            "truncated": snap.truncated,
+            "annotations_loaded": snap.annotations_loaded,
+            "warnings": snap.warnings,
+            "collection_count": len(snap.collections),
+            "collections": [c.to_dict() for c in snap.collections],
+            "count": len(items),
+            "items": [i.to_dict() for i in items],
+        }
+
+    if name == "zotbatch_library_health":
+        client = ZoteroLocalClient(base_url=arguments.get("zotero_url"), timeout=arguments.get("timeout"))
+        snap = client.fetch_library_snapshot(include_annotations=False)
+        return compute_library_health(snap)
+
+    if name == "zotbatch_search":
+        sources = tuple(arguments.get("sources") or ("openalex", "crossref", "arxiv"))
+        cands = search_literature(
+            str(arguments["query"]),
+            limit=int(arguments.get("limit", 10)),
+            year_from=arguments.get("year_from"),
+            sources=sources,
+        )
+        return {"query": arguments["query"], "count": len(cands), "candidates": [c.to_dict() for c in cands]}
+
+    if name == "zotbatch_fetch":
+        fetch_cands: list[CandidatePaper] = []
+        if arguments.get("candidates"):
+            fetch_cands.extend(CandidatePaper.from_dict(c) for c in arguments["candidates"])
+        if arguments.get("inputs"):
+            fetch_cands.extend(resolve_literature_inputs([str(x) for x in arguments["inputs"]]))
+        if not fetch_cands:
+            raise ValueError("zotbatch_fetch requires 'inputs' or 'candidates'.")
+
+        dry_run = bool(arguments.get("dry_run", True))
+        dl_dir = Path(arguments.get("download_dir") or (Path.cwd() / ".zotbatch" / "oa-pdfs"))
+        fetch_mode: AttachmentMode = "linked" if arguments.get("mode") == "linked" else "stored"
+        lib_index = ZoteroLocalClient(base_url=arguments.get("zotero_url")).fetch_dedup_index()
+        plan, fetch_audit = build_fetch_plan(
+            fetch_cands,
+            download_dir=dl_dir,
+            attachment_mode=fetch_mode,
+            root_collection=arguments.get("root_collection"),
+            library_index=lib_index,
+            download_pdfs=not dry_run,
+            allow_pdf_hook=bool(arguments.get("allow_pdf_hook", False)),
+        )
+        backend = str(arguments.get("backend", "connector"))
+        if backend == "bridge":
+            importer_f: Any = BridgeImporter(base_url=arguments.get("bridge_url"))
+        elif backend == "connector":
+            importer_f = ConnectorImporter(base_url=arguments.get("zotero_url"))
+        elif backend == "bibtex":
+            importer_f = BibtexImporter(output_dir=dl_dir)
+        else:
+            raise ValueError(f"Unsupported backend: {backend}")
+        report = importer_f.run(plan, dry_run=dry_run, include_review=True)
+        return {"plan": plan.to_dict(), "fetch_audit": fetch_audit, "report": report.to_dict()}
+
+    if name == "zotbatch_organize_plan":
+        snap = ZoteroLocalClient(base_url=arguments.get("zotero_url"), timeout=arguments.get("timeout")).fetch_library_snapshot(
+            include_annotations=False
+        )
+        proposals = [OrganizeProposal.from_dict(p) for p in (arguments.get("proposals") or [])]
+        org_plan = build_organize_plan(snap, proposals, allow_move=bool(arguments.get("allow_move", False)))
+        return org_plan.to_dict()
+
+    if name == "zotbatch_kb_sync":
+        snap = ZoteroLocalClient(base_url=arguments.get("zotero_url"), timeout=arguments.get("timeout")).fetch_library_snapshot(
+            include_annotations=bool(arguments.get("include_annotations", True))
+        )
+        s_dir = Path(arguments["state_dir"]) if arguments.get("state_dir") else None
+        return sync_kb_vault(snap, Path(arguments["vault_dir"]), state_dir=s_dir)
+
+    if name == "zotbatch_kb_overview":
+        s_dir = Path(arguments["state_dir"]) if arguments.get("state_dir") else None
+        return kb_overview(Path(arguments["vault_dir"]), state_dir=s_dir)
+
+    if name == "zotbatch_kb_search":
+        s_dir = Path(arguments["state_dir"]) if arguments.get("state_dir") else None
+        return kb_search(
+            Path(arguments["vault_dir"]),
+            str(arguments["query"]),
+            state_dir=s_dir,
+            limit=int(arguments.get("limit", 10)),
+        )
+
+    if name == "zotbatch_kb_read":
+        s_dir = Path(arguments["state_dir"]) if arguments.get("state_dir") else None
+        return kb_read(
+            Path(arguments["vault_dir"]),
+            str(arguments["identifier"]),
+            state_dir=s_dir,
+            section=str(arguments.get("section", "all")),
+        )
+
+    if name == "zotbatch_kb_validate":
+        s_dir = Path(arguments["state_dir"]) if arguments.get("state_dir") else None
+        return validate_vault(Path(arguments["vault_dir"]), state_dir=s_dir)
+
     raise KeyError(f"Unknown tool: {name}")
 
 
@@ -192,7 +453,6 @@ def handle_rpc_message(message: dict[str, Any]) -> dict[str, Any] | None:
     msg_id = message.get("id")
     params = message.get("params") or {}
 
-    # Notifications have no id and expect no reply
     if msg_id is None:
         return None
 
@@ -231,6 +491,24 @@ def handle_rpc_message(message: dict[str, Any]) -> dict[str, Any] | None:
                     "isError": False,
                 },
             }
+        except ZoteroLocalAPIError as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": json.dumps(
+                                {"error": f"{type(exc).__name__}: {exc}", "diagnostics": exc.to_dict()},
+                                ensure_ascii=False,
+                                indent=2,
+                            ),
+                        }
+                    ],
+                    "isError": True,
+                },
+            }
         except Exception as exc:  # noqa: BLE001
             return {
                 "jsonrpc": "2.0",
@@ -249,10 +527,7 @@ def handle_rpc_message(message: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, bool]:
-    """Read either newline-delimited JSON or Content-Length framed JSON-RPC message.
-
-    Returns (message, framed_mode).
-    """
+    """Read either newline-delimited JSON or Content-Length framed JSON-RPC message."""
     while True:
         first_line = stream.readline()
         if not first_line:
@@ -261,11 +536,9 @@ def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, bool]:
         if not stripped:
             continue
 
-        # Newline-delimited JSON (standard MCP stdio transport)
         if stripped.startswith(b"{"):
             return json.loads(stripped.decode("utf-8")), False
 
-        # LSP-style Content-Length framing fallback
         if stripped.lower().startswith(b"content-length:"):
             length = int(stripped.split(b":", 1)[1].strip())
             while True:

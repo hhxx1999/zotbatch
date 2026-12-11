@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 from zotbatch.models import (
     ImportItemResult,
@@ -13,6 +14,27 @@ from zotbatch.models import (
     PlanItem,
     utc_now_iso,
 )
+
+
+@runtime_checkable
+class ZoteroWriteBackend(Protocol):
+    """Write-layer abstraction supporting local Bridge, Connector, BibTeX, and future Web API (M3)."""
+
+    backend_name: str
+
+    def preflight(self, plan: ImportPlan, *, dry_run: bool) -> None: ...
+
+    def import_item(self, item: PlanItem, *, batch_tag: str) -> ImportItemResult: ...
+
+    def run(
+        self,
+        plan: ImportPlan,
+        *,
+        dry_run: bool = False,
+        include_review: bool = False,
+        checkpoint_path: Path | None = None,
+        resume: bool = False,
+    ) -> ImportRunReport: ...
 
 
 class CheckpointStore:

@@ -2,22 +2,30 @@
 
 Exit codes (deterministic for scripts & AI agents):
 - 0: Success (all actionable items completed or dry-run succeeded with no failures)
-- 2: Partial / attention needed (some items failed or flagged needs_review)
-- 1: Fatal CLI / runtime / connectivity error
+- 2: Partial / attention needed (some items failed or flagged needs_review / validation errors)
+- 1: Fatal CLI / runtime / connectivity / security policy error
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 from pathlib import Path
 from typing import Any
 
 from zotbatch import __version__
+from zotbatch.discovery import (
+    CandidatePaper,
+    build_fetch_plan,
+    resolve_literature_inputs,
+    search_literature,
+)
 from zotbatch.importers.bibtex import BibtexImporter
 from zotbatch.importers.bridge import BridgeImporter
 from zotbatch.importers.connector import ConnectorImporter
+from zotbatch.kb import kb_overview, kb_read, kb_search, sync_kb_vault, validate_vault
 from zotbatch.mcp_server import serve_stdio
 from zotbatch.models import (
     SCHEMA_VERSION,
@@ -26,6 +34,11 @@ from zotbatch.models import (
     ImportRunReport,
     ResolvedEntry,
     ScanRecord,
+)
+from zotbatch.organizer import (
+    OrganizeProposal,
+    build_organize_plan,
+    render_organize_plan_markdown,
 )
 from zotbatch.planner import build_import_plan
 from zotbatch.providers import MetadataResolver, ResolverConfig
@@ -36,7 +49,11 @@ from zotbatch.reporter import (
     write_json,
 )
 from zotbatch.scanner import scan_directory
-from zotbatch.zotero_local import ZoteroLocalClient
+from zotbatch.zotero_local import (
+    ZoteroLocalAPIError,
+    ZoteroLocalClient,
+    compute_library_health,
+)
 
 
 def _emit(payload: Any, *, as_json: bool, text_fallback: str) -> None:
@@ -53,7 +70,7 @@ def _warn_dedup(plan: ImportPlan) -> None:
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
-    z_client = ZoteroLocalClient(base_url=args.zotero_url)
+    z_client = ZoteroLocalClient(base_url=args.zotero_url, timeout=args.timeout)
     connector_ok = z_client.ping_connector()
     local_ok, local_error = z_client.probe()
     bridge = BridgeImporter(base_url=args.bridge_url, token=args.bridge_token)
@@ -165,7 +182,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 
     lib_index = None
     if not args.no_zotero_check:
-        lib_index = ZoteroLocalClient(base_url=args.zotero_url).fetch_dedup_index()
+        lib_index = ZoteroLocalClient(base_url=args.zotero_url, timeout=args.timeout).fetch_dedup_index()
 
     mode: AttachmentMode = "linked" if args.mode == "linked" else "stored"
     plan = build_import_plan(
@@ -263,7 +280,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     lib_index = None
     if not args.no_zotero_check:
-        lib_index = ZoteroLocalClient(base_url=args.zotero_url).fetch_dedup_index()
+        lib_index = ZoteroLocalClient(base_url=args.zotero_url, timeout=args.timeout).fetch_dedup_index()
 
     mode: AttachmentMode = "linked" if args.mode == "linked" else "stored"
     plan = build_import_plan(
@@ -323,10 +340,220 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+# --- M1 Commands: library / search / fetch / organize plan / kb ---
+
+
+def _cmd_library_collections(args: argparse.Namespace) -> int:
+    client = ZoteroLocalClient(base_url=args.zotero_url, timeout=args.timeout)
+    cols, truncated = client.fetch_collections()
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "count": len(cols),
+        "truncated": truncated,
+        "collections": [c.to_dict() for c in cols],
+    }
+    lines = [f"Found {len(cols)} collection(s) (truncated={truncated}):"]
+    for c in cols:
+        lines.append(f"  - [{c.key}] {' / '.join(c.full_path)}")
+    _emit(payload, as_json=args.json, text_fallback="\n".join(lines))
+    return 2 if truncated else 0
+
+
+def _cmd_library_list(args: argparse.Namespace) -> int:
+    client = ZoteroLocalClient(base_url=args.zotero_url, timeout=args.timeout)
+    snap = client.fetch_library_snapshot(include_annotations=args.with_annotations)
+    matched = client.query_items(
+        snap,
+        query=args.query,
+        collection=args.collection,
+        tag=args.tag,
+        item_type=args.item_type,
+        limit=args.limit,
+    )
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "truncated": snap.truncated,
+        "annotations_loaded": snap.annotations_loaded,
+        "warnings": snap.warnings,
+        "count": len(matched),
+        "items": [i.to_dict() for i in matched],
+    }
+    lines = [f"Matched {len(matched)} item(s) (library total={len(snap.items)}, truncated={snap.truncated}):"]
+    for it in matched:
+        lines.append(f"  - [{it.key}] ({it.year or 'n.d.'}) {it.title} [pdf={it.has_pdf}, ann={len(it.annotations)}]")
+    _emit(payload, as_json=args.json, text_fallback="\n".join(lines))
+    return 2 if snap.truncated else 0
+
+
+def _cmd_library_health(args: argparse.Namespace) -> int:
+    client = ZoteroLocalClient(base_url=args.zotero_url, timeout=args.timeout)
+    # Architectural invariant: library health NEVER fetches PDF annotations
+    snap = client.fetch_library_snapshot(include_annotations=False)
+    health = compute_library_health(snap)
+    s = health["summary"]
+    text = (
+        f"Zotero Library Health (read-only, truncated={health['truncated']}, annotations_loaded={health['annotations_loaded']}):\n"
+        f"- Items: {s['total_items']} | Collections: {s['total_collections']} | Unique tags: {s['total_unique_tags']}\n"
+        f"- Uncollected: {s['uncollected_count']} | Empty collections: {s['empty_collection_count']}\n"
+        f"- Singleton tags: {s['singleton_tag_count']} | Possible duplicate title groups: {s['possible_duplicate_groups']}\n"
+        f"- Missing PDF: {s['missing_pdf_count']}"
+    )
+    _emit(health, as_json=args.json, text_fallback=text)
+    return 2 if health["truncated"] else 0
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    sources = tuple(s.strip() for s in args.sources.split(",") if s.strip())
+    candidates = search_literature(
+        args.query,
+        limit=args.limit,
+        year_from=args.year_from,
+        sources=sources,
+    )
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "query": args.query,
+        "count": len(candidates),
+        "candidates": [c.to_dict() for c in candidates],
+    }
+    if args.output:
+        write_json(Path(args.output), payload)
+
+    lines = [f"Found {len(candidates)} candidate(s) for {args.query!r}:"]
+    for c in candidates:
+        dup_flag = " [possible_duplicate]" if c.possible_duplicate else ""
+        lines.append(
+            f"  - [{c.oa_status} | {c.metadata.source}] ({c.metadata.year or 'n.d.'}) "
+            f"{c.metadata.title} (DOI={c.metadata.doi or '-'}, arXiv={c.metadata.arxiv_id or '-'}){dup_flag}"
+        )
+    _emit(payload, as_json=args.json, text_fallback="\n".join(lines))
+    return 0
+
+
+def _cmd_fetch(args: argparse.Namespace) -> int:
+    candidates: list[CandidatePaper] = []
+    if args.from_file:
+        raw = json.loads(Path(args.from_file).read_text(encoding="utf-8"))
+        cand_list = raw.get("candidates", raw) if isinstance(raw, dict) else raw
+        candidates.extend(CandidatePaper.from_dict(c) for c in cand_list)
+    if args.inputs:
+        candidates.extend(resolve_literature_inputs(args.inputs))
+    if not candidates:
+        raise ValueError("Provide one or more DOIs/arXiv IDs/titles or --from-file <candidates.json>.")
+
+    work_dir = Path(args.work_dir) if args.work_dir else (Path.cwd() / ".zotbatch")
+    dl_dir = Path(args.download_dir) if args.download_dir else (work_dir / "oa-pdfs")
+    lib_index = (
+        None
+        if args.no_zotero_check
+        else ZoteroLocalClient(base_url=args.zotero_url, timeout=args.timeout).fetch_dedup_index()
+    )
+
+    mode: AttachmentMode = "linked" if args.mode == "linked" else "stored"
+    plan, fetch_audit = build_fetch_plan(
+        candidates,
+        download_dir=dl_dir,
+        attachment_mode=mode,
+        root_collection=args.root_collection,
+        library_index=lib_index,
+        batch_id=args.batch_id,
+        download_pdfs=args.execute,
+        allow_pdf_hook=args.allow_pdf_hook,
+    )
+    importer = _make_importer(args, fallback_dir=work_dir)
+    report = importer.run(plan, dry_run=not args.execute, include_review=True)
+    payload = {
+        "plan": plan.to_dict(),
+        "fetch_audit": fetch_audit,
+        "report": report.to_dict(),
+    }
+    if args.output:
+        write_json(Path(args.output), payload)
+
+    _emit(payload, as_json=args.json, text_fallback=render_report_markdown(report))
+    s = report.summary()
+    return 2 if s["failed"] > 0 else 0
+
+
+def _cmd_organize_plan(args: argparse.Namespace) -> int:
+    raw = json.loads(Path(args.proposals_json).read_text(encoding="utf-8"))
+    prop_list = raw.get("proposals", raw) if isinstance(raw, dict) else raw
+    proposals = [OrganizeProposal.from_dict(p) for p in prop_list]
+    snap = ZoteroLocalClient(base_url=args.zotero_url, timeout=args.timeout).fetch_library_snapshot(
+        include_annotations=False
+    )
+    plan = build_organize_plan(snap, proposals, allow_move=args.allow_move)
+    plan_dict = plan.to_dict()
+
+    if args.output:
+        write_json(Path(args.output), plan_dict)
+    if args.markdown:
+        md_path = Path(args.markdown)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(render_organize_plan_markdown(plan), encoding="utf-8")
+
+    _emit(plan_dict, as_json=args.json, text_fallback=render_organize_plan_markdown(plan))
+    s = plan.summary()
+    return 2 if (s["blocked_requires_allow_move"] > 0 or s["missing_item"] > 0) else 0
+
+
+def _cmd_kb_sync(args: argparse.Namespace) -> int:
+    # Progressive disclosure: kb sync fetches PDF annotations on demand per PDF attachment
+    snap = ZoteroLocalClient(base_url=args.zotero_url, timeout=args.timeout).fetch_library_snapshot(
+        include_annotations=not args.no_annotations
+    )
+    state_dir = Path(args.state_dir) if args.state_dir else None
+    res = sync_kb_vault(snap, Path(args.vault_dir), state_dir=state_dir)
+    text = (
+        f"Synced KB vault: {res['vault_dir']} (state_dir={res['state_dir']})\n"
+        f"- Cards written: {res['cards_written']} | Topics: {res['topics_written']}\n"
+        f"- Validation ok: {res['validation']['ok']} "
+        f"(errors={res['validation']['error_count']}, hints={res['validation']['hint_count']})"
+    )
+    _emit(res, as_json=args.json, text_fallback=text)
+    return 0 if res["validation"]["ok"] else 2
+
+
+def _cmd_kb_overview(args: argparse.Namespace) -> int:
+    state_dir = Path(args.state_dir) if args.state_dir else None
+    res = kb_overview(Path(args.vault_dir), state_dir=state_dir)
+    text = (
+        f"KB Overview ({res['vault_dir']}): {res['total_papers']} paper(s), "
+        f"{len(res['collections'])} collection(s), needs_pdf={res['needs_pdf_count']}"
+    )
+    _emit(res, as_json=args.json, text_fallback=text)
+    return 0
+
+
+def _cmd_kb_query(args: argparse.Namespace) -> int:
+    state_dir = Path(args.state_dir) if args.state_dir else None
+    res = kb_search(Path(args.vault_dir), args.query, state_dir=state_dir, limit=args.limit)
+    lines = [f"KB search ({res['match_mode']}): {res['count']} hit(s) for {args.query!r}"]
+    for h in res["hits"]:
+        lines.append(f"  - [{h['item_id']} | {h['citekey']}] ({h['year'] or 'n.d.'}) {h['title']}")
+    _emit(res, as_json=args.json, text_fallback="\n".join(lines))
+    return 0
+
+
+def _cmd_kb_read(args: argparse.Namespace) -> int:
+    state_dir = Path(args.state_dir) if args.state_dir else None
+    res = kb_read(Path(args.vault_dir), args.identifier, state_dir=state_dir, section=args.section)
+    _emit(res, as_json=args.json, text_fallback=res["content"])
+    return 0
+
+
+def _cmd_kb_validate(args: argparse.Namespace) -> int:
+    state_dir = Path(args.state_dir) if args.state_dir else None
+    res = validate_vault(Path(args.vault_dir), state_dir=state_dir)
+    text = f"Vault validation ok={res['ok']} (errors={res['error_count']}, hints={res['hint_count']})"
+    _emit(res, as_json=args.json, text_fallback=text)
+    return 0 if res["ok"] else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="zotbatch",
-        description="Agent-first batch PDF importer for Zotero 7/8+ (CLI + Bridge + MCP).",
+        description="Agent-first batch PDF importer and Zotero 7+ knowledge bridge (CLI + Bridge + MCP).",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -334,6 +561,7 @@ def build_parser() -> argparse.ArgumentParser:
     # status
     p_status = sub.add_parser("status", help="Check Zotero Local API, Connector, and Bridge health")
     p_status.add_argument("--zotero-url", default=None)
+    p_status.add_argument("--timeout", type=float, default=None, help="Zotero Local API timeout in seconds (default 30 or ZOTBATCH_ZOTERO_TIMEOUT)")
     p_status.add_argument("--bridge-url", default=None)
     p_status.add_argument("--bridge-token", default=None)
     p_status.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
@@ -370,6 +598,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--batch-id", default=None)
     p_plan.add_argument("--no-zotero-check", action="store_true", help="Skip Zotero Local API dedup query")
     p_plan.add_argument("--zotero-url", default=None)
+    p_plan.add_argument("--timeout", type=float, default=None, help="Zotero Local API timeout in seconds (default 30)")
     p_plan.add_argument("-o", "--output", default=None, help="Write plan JSON to path")
     p_plan.add_argument("--markdown", default=None, help="Also write Markdown preview table to path")
     p_plan.add_argument("--json", action="store_true", help="Emit JSON to stdout")
@@ -422,6 +651,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--work-dir", default=None, help="Directory for plan/checkpoint/report artifacts")
     p_run.add_argument("--bibtex-dir", default=None)
     p_run.add_argument("--zotero-url", default=None)
+    p_run.add_argument("--timeout", type=float, default=None, help="Zotero Local API timeout in seconds (default 30)")
     p_run.add_argument("--bridge-url", default=None)
     p_run.add_argument("--bridge-token", default=None)
     p_run.add_argument("--json", action="store_true")
@@ -434,6 +664,120 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("-o", "--output", default=None)
     p_rep.set_defaults(func=_cmd_report)
 
+    # library (M1 read-only inspection & health)
+    p_lib = sub.add_parser("library", help="Read-only Zotero library inspection and taxonomy health")
+    lib_sub = p_lib.add_subparsers(dest="library_cmd", required=True)
+
+    p_lib_cols = lib_sub.add_parser("collections", help="List nested Zotero collections")
+    p_lib_cols.add_argument("--zotero-url", default=None)
+    p_lib_cols.add_argument("--timeout", type=float, default=None, help="Zotero Local API timeout in seconds (default 30)")
+    p_lib_cols.add_argument("--json", action="store_true")
+    p_lib_cols.set_defaults(func=_cmd_library_collections)
+
+    p_lib_list = lib_sub.add_parser("list", help="Query Zotero library items and attachments")
+    p_lib_list.add_argument("--query", default=None)
+    p_lib_list.add_argument("--collection", default=None)
+    p_lib_list.add_argument("--tag", default=None)
+    p_lib_list.add_argument("--item-type", default=None)
+    p_lib_list.add_argument("--limit", type=int, default=50)
+    p_lib_list.add_argument("--with-annotations", action="store_true", help="Also fetch PDF annotations on demand")
+    p_lib_list.add_argument("--zotero-url", default=None)
+    p_lib_list.add_argument("--timeout", type=float, default=None, help="Zotero Local API timeout in seconds (default 30)")
+    p_lib_list.add_argument("--json", action="store_true")
+    p_lib_list.set_defaults(func=_cmd_library_list)
+
+    p_lib_health = lib_sub.add_parser("health", help="Read-only taxonomy health report (skips PDF annotations)")
+    p_lib_health.add_argument("--zotero-url", default=None)
+    p_lib_health.add_argument("--timeout", type=float, default=None, help="Zotero Local API timeout in seconds (default 30)")
+    p_lib_health.add_argument("--json", action="store_true")
+    p_lib_health.set_defaults(func=_cmd_library_health)
+
+    # search (M1 multi-source discovery)
+    p_search = sub.add_parser("search", help="Search OpenAlex, CrossRef, and arXiv with strict dedup")
+    p_search.add_argument("query", help="Search keywords or title")
+    p_search.add_argument("--limit", type=int, default=10)
+    p_search.add_argument("--year-from", type=int, default=None)
+    p_search.add_argument("--sources", default="openalex,crossref,arxiv")
+    p_search.add_argument("-o", "--output", default=None)
+    p_search.add_argument("--json", action="store_true")
+    p_search.set_defaults(func=_cmd_search)
+
+    # fetch (M1 OA waterfall + Option A paywall tagging; dry-run by default)
+    p_fetch = sub.add_parser("fetch", help="Resolve DOIs/arXiv/titles, fetch legal OA PDFs, and plan/import (dry-run default)")
+    p_fetch.add_argument("inputs", nargs="*", help="DOIs, arXiv IDs, PMIDs, or paper titles")
+    p_fetch.add_argument("--from-file", default=None, help="JSON output from `zotbatch search -o`")
+    p_fetch.add_argument("--execute", action="store_true", help="Download OA PDFs and execute backend import")
+    p_fetch.add_argument("--backend", choices=["bridge", "connector", "bibtex"], default="connector")
+    p_fetch.add_argument("--mode", choices=["stored", "linked"], default="stored")
+    p_fetch.add_argument("--root-collection", default=None)
+    p_fetch.add_argument("--download-dir", default=None)
+    p_fetch.add_argument("--work-dir", default=None)
+    p_fetch.add_argument("--bibtex-dir", default=None)
+    p_fetch.add_argument("--batch-id", default=None)
+    p_fetch.add_argument("--allow-pdf-hook", action="store_true", help="Explicit opt-in for allowlisted ZOTBATCH_PDF_HOOK")
+    p_fetch.add_argument("--no-zotero-check", action="store_true")
+    p_fetch.add_argument("--zotero-url", default=None)
+    p_fetch.add_argument("--timeout", type=float, default=None, help="Zotero Local API timeout in seconds (default 30)")
+    p_fetch.add_argument("--bridge-url", default=None)
+    p_fetch.add_argument("--bridge-token", default=None)
+    p_fetch.add_argument("-o", "--output", default=None)
+    p_fetch.add_argument("--json", action="store_true")
+    p_fetch.set_defaults(func=_cmd_fetch)
+
+    # organize (M1 STRICTLY read-only `plan` only — NO apply/undo!)
+    p_org = sub.add_parser("organize", help="Read-only Zotero taxonomy diff planning (apply/undo deferred to M2)")
+    org_sub = p_org.add_subparsers(dest="organize_cmd", required=True)
+    p_org_plan = org_sub.add_parser("plan", help="Validate taxonomy proposals and render read-only diff")
+    p_org_plan.add_argument("proposals_json", help="JSON file containing taxonomy proposals")
+    p_org_plan.add_argument("--allow-move", action="store_true", help="Allow collection/tag removals in the diff plan")
+    p_org_plan.add_argument("--zotero-url", default=None)
+    p_org_plan.add_argument("--timeout", type=float, default=None, help="Zotero Local API timeout in seconds (default 30)")
+    p_org_plan.add_argument("-o", "--output", default=None)
+    p_org_plan.add_argument("--markdown", default=None)
+    p_org_plan.add_argument("--json", action="store_true")
+    p_org_plan.set_defaults(func=_cmd_organize_plan)
+
+    # kb (M1 Obsidian-compatible vault & FTS5 trigram index)
+    p_kb = sub.add_parser("kb", help="Obsidian-compatible Markdown knowledge base projection & FTS5 search")
+    kb_sub = p_kb.add_subparsers(dest="kb_cmd", required=True)
+
+    p_kb_sync = kb_sub.add_parser("sync", help="Project Zotero library into Obsidian Vault + FTS5 trigram index")
+    p_kb_sync.add_argument("vault_dir", help="Target Obsidian vault directory")
+    p_kb_sync.add_argument("--state-dir", default=None, help="Independent state dir (default: <vault>/../.zotbatch-kb)")
+    p_kb_sync.add_argument("--no-annotations", action="store_true", help="Skip per-attachment PDF annotation fetch")
+    p_kb_sync.add_argument("--zotero-url", default=None)
+    p_kb_sync.add_argument("--timeout", type=float, default=None, help="Zotero Local API timeout in seconds (default 30)")
+    p_kb_sync.add_argument("--json", action="store_true")
+    p_kb_sync.set_defaults(func=_cmd_kb_sync)
+
+    p_kb_ov = kb_sub.add_parser("overview", help="L1 progressive disclosure: vault summary")
+    p_kb_ov.add_argument("vault_dir")
+    p_kb_ov.add_argument("--state-dir", default=None)
+    p_kb_ov.add_argument("--json", action="store_true")
+    p_kb_ov.set_defaults(func=_cmd_kb_overview)
+
+    p_kb_q = kb_sub.add_parser("query", help="L2 progressive disclosure: FTS5 trigram / short-CJK LIKE search")
+    p_kb_q.add_argument("vault_dir")
+    p_kb_q.add_argument("query")
+    p_kb_q.add_argument("--state-dir", default=None)
+    p_kb_q.add_argument("--limit", type=int, default=10)
+    p_kb_q.add_argument("--json", action="store_true")
+    p_kb_q.set_defaults(func=_cmd_kb_query)
+
+    p_kb_r = kb_sub.add_parser("read", help="L3 progressive disclosure: read a card by Item Key or Citekey alias")
+    p_kb_r.add_argument("vault_dir")
+    p_kb_r.add_argument("identifier", help="Zotero Item Key or any historical Citekey alias")
+    p_kb_r.add_argument("--state-dir", default=None)
+    p_kb_r.add_argument("--section", choices=["all", "managed", "notes"], default="all")
+    p_kb_r.add_argument("--json", action="store_true")
+    p_kb_r.set_defaults(func=_cmd_kb_read)
+
+    p_kb_v = kb_sub.add_parser("validate", help="Audit MOC/managed broken links and vault state isolation")
+    p_kb_v.add_argument("vault_dir")
+    p_kb_v.add_argument("--state-dir", default=None)
+    p_kb_v.add_argument("--json", action="store_true")
+    p_kb_v.set_defaults(func=_cmd_kb_validate)
+
     # mcp
     p_mcp = sub.add_parser("mcp", help="Start pure-Python stdio MCP server for AI agents")
     p_mcp.set_defaults(func=lambda _args: serve_stdio())
@@ -441,11 +785,40 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_stream_encoding() -> None:
+    """管道/重定向输出统一按 UTF-8，避免 locale 编码（Windows 中文为 GBK）崩溃。
+
+    真实触发：``zotbatch library health --json > out.json``。stdout 非终端时 Python
+    退回系统 locale 编码，条目标题里若含该编码无法表示的字符（如 U+F8FF）就会抛
+    UnicodeEncodeError。终端（isatty）保持原样，不影响交互式显示。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        isatty = getattr(stream, "isatty", None)
+        if reconfigure is None or isatty is None or isatty():
+            continue
+        with contextlib.suppress(ValueError, OSError):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_stream_encoding()
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
+    except ZoteroLocalAPIError as exc:
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {"error": f"{type(exc).__name__}: {exc}", "diagnostics": exc.to_dict()},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(f"Error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
     except Exception as exc:  # noqa: BLE001
         if getattr(args, "json", False):
             print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False))

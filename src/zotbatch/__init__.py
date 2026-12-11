@@ -1,5 +1,13 @@
-"""zotbatch: Agent-first batch PDF importer for Zotero 7/8+."""
+"""zotbatch: Agent-first batch PDF importer and Zotero 7+ knowledge bridge."""
 
-__version__ = "0.1.1"
+from __future__ import annotations
+
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
+
+try:
+    __version__ = _pkg_version("zotbatch")
+except PackageNotFoundError:  # pragma: no cover - editable / uninstalled source tree
+    __version__ = "0.1.5"
 
 __all__ = ["__version__"]

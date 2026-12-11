@@ -92,6 +92,21 @@ class BridgeImporter(BaseImporter):
             )
 
     def import_item(self, item: PlanItem, *, batch_tag: str) -> ImportItemResult:
+        if not item.file_path:
+            return ImportItemResult(
+                item_id=item.item_id,
+                file_path="",
+                title=item.metadata.title,
+                status="skipped",
+                backend=self.backend_name,
+                collection_path=list(item.collection_path),
+                attachment_mode=item.attachment_mode,
+                reason=(
+                    "deferred_no_pdf: Bridge M1 requires a local PDF filePath; "
+                    "use --backend connector or --backend bibtex for metadata-only items "
+                    "(Bridge /v1/items/create arrives in M2)."
+                ),
+            )
         payload = {
             "item": item.metadata.to_zotero_item(extra_tags=[batch_tag]),
             "filePath": str(Path(item.file_path).resolve()),

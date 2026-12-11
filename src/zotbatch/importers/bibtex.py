@@ -92,8 +92,9 @@ class BibtexImporter(BaseImporter):
         if keywords:
             fields.append(("keywords", _escape_bibtex(", ".join(keywords))))
 
-        abs_pdf = Path(item.file_path).resolve().as_posix()
-        fields.append(("file", f"{Path(item.file_path).name}:{abs_pdf}:application/pdf"))
+        if item.file_path:
+            abs_pdf = Path(item.file_path).resolve().as_posix()
+            fields.append(("file", f"{Path(item.file_path).name}:{abs_pdf}:application/pdf"))
 
         lines = [f"@{entry_type}{{{citekey},"]
         for k, v in fields:
@@ -105,9 +106,10 @@ class BibtexImporter(BaseImporter):
             {
                 "item_id": item.item_id,
                 "citekey": citekey,
-                "file_path": str(Path(item.file_path).resolve()),
+                "file_path": str(Path(item.file_path).resolve()) if item.file_path else "",
                 "collection_path": item.collection_path,
                 "attachment_mode": item.attachment_mode,
+                "tags": list(item.metadata.tags),
             }
         )
 

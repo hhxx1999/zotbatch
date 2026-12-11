@@ -2,6 +2,28 @@
 
 All notable changes to `zotbatch` will be documented in this file.
 
+> **Independent versioning policy**: Python package (`pyproject.toml` / `zotbatch.__version__`) and the AGPL-3.0-or-later Zotero Bridge XPI (`zotero-bridge/manifest.json`) evolve independently when an iteration introduces no XPI changes.
+
+## [0.1.5] - 2026-12-10
+
+### Added (M1 — No New Bridge Write Endpoints; Bridge XPI remains 0.1.4)
+- **Read-only Zotero Local API inspection & resilience** (`zotbatch library collections/list/health` & MCP `zotbatch_library_query`, `zotbatch_library_health`): default 30s timeout (`--timeout` / `ZOTBATCH_ZOTERO_TIMEOUT`), `limit=50` pagination, 1x read-only GET retry with backoff, structured `ZoteroLocalAPIError` diagnostics (`url/start/pages_fetched/elapsed/timeout/attempts`), and progressive annotation fetch (`library health` skips PDF annotations; `kb sync` fetches annotations on demand per PDF attachment).
+- **Multi-source academic search & legal OA fetch** (`zotbatch search`, `zotbatch fetch` & MCP `zotbatch_search`, `zotbatch_fetch`): aggregates OpenAlex, CrossRef, and arXiv; enforces strict exact-ID deduplication (title-similar items flagged `possible_duplicate`, never merged); runs legal OA PDF waterfall (`arXiv -> PMC -> OpenAlex OA -> Unpaywall`) with opt-in allowlisted `ZOTBATCH_PDF_HOOK` (disabled by default, no `shell=True`); tags paywalled no-PDF items `zotbatch:needs-pdf` (Option A; metadata-only writes supported via `connector` / `bibtex`, while `bridge` marks `deferred_no_pdf` until M2).
+- **Read-only Declarative Taxonomy Diff** (`zotbatch organize plan` & MCP `zotbatch_organize_plan`): validates additive-only vs `--allow-move` proposals against a Zotero snapshot without mutating Zotero (`apply`/`undo` deferred to M2).
+- **Obsidian-compatible Markdown Knowledge Base & FTS5 trigram index** (`zotbatch kb sync/overview/query/read/validate` & MCP tools): field-level SoT preserving user/Agent reading notes and custom non-`zot_*` YAML byte-for-byte; immutable `papers/<ZOTERO_ITEM_KEY>.md` filenames with YAML `aliases` history; scoped broken-link audit (errors in MOC/managed blocks only, hints in user notes); isolated `state_dir` (default `<vault>/../.zotbatch-kb`); hard-failing SQLite FTS5 `trigram` tokenizer with automatic parameterized `LIKE` fallback for `<3`-character CJK queries.
+- `ZoteroWriteBackend` protocol abstraction in `zotbatch.importers.base` preparing for future M3 Web API support.
+- Split `skill/zotbatch/SKILL.md` (kept under 6,144 B) + `skill/zotbatch/references/m1-commands.md`.
+
+### Fixed
+- Unified Python package version discovery (`zotbatch.__version__` reads from `importlib.metadata.version("zotbatch")`), resolving prior `0.1.1`/`0.1.4` drift.
+
+## [0.1.2] - [0.1.4] - 2026-12-09 / 2026-12-10
+
+### Fixed
+- `0.1.2`: Updated `zotero-bridge/manifest.json` `strict_max_version` to `"10.*"` after Zotero 10.0.10 rejected `"*"` during author real-machine installation; normalized CRLF->LF in deterministic `.xpi` builds.
+- `0.1.3`: Added `applications.zotero.update_url` and `zotero-bridge/updates.json` required by Zotero 10 manifest validation.
+- `0.1.4`: Pointed `update_url` to GitHub Releases `releases/latest/download/updates.json` and uploaded `updates.json` in `release.yml`.
+
 ## [0.1.1] - 2026-12-09
 
 ### Fixed
