@@ -4,6 +4,14 @@ All notable changes to `zotbatch` will be documented in this file.
 
 > **Independent versioning policy**: Python package (`pyproject.toml` / `zotbatch.__version__`) and the AGPL-3.0-or-later Zotero Bridge XPI (`zotero-bridge/manifest.json`) evolve independently when an iteration introduces no XPI changes.
 
+## [0.2.1] - 2026-12-11
+
+### Fixed (Bridge XPI version / update chain only — CLI stays 0.2.0)
+- The v0.2.0 release shipped a rebuilt XPI that already contains the M2.1-A preflight panel (`bootstrap.js` 978 → 1,701 B, package 18,842 → 27,926 B), but `zotero-bridge/manifest.json` still declared `0.1.4` and `zotero-bridge/updates.json` still pointed at the **v0.1.4** download. Zotero compares versions, so an installed `0.1.4` was judged up to date and never offered the new build.
+- `zotero-bridge/manifest.json`: `version` → `0.2.0`.
+- `zotero-bridge/updates.json`: `version` → `0.2.0`, `update_link` → `https://github.com/hhxx1999/zotbatch/releases/latest/download/zotbatch-bridge.xpi` (so later releases are picked up without editing this file again).
+- CLI unchanged: `pyproject.toml` / `zotbatch.__version__` stay at `0.2.0`.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added (Zero-plugin PDF auto-recognition; Bridge XPI unchanged, remains 0.1.4)
