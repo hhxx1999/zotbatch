@@ -183,6 +183,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "proposals": {"type": "array", "items": {"type": "object"}},
                 "allow_move": {"type": "boolean", "default": False},
                 "zotero_url": {"type": "string"},
+                "timeout": {"type": "number", "description": "Local API timeout in seconds (default 30)"},
             },
         },
     },

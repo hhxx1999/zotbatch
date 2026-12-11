@@ -8,6 +8,6 @@ from importlib.metadata import version as _pkg_version
 try:
     __version__ = _pkg_version("zotbatch")
 except PackageNotFoundError:  # pragma: no cover - editable / uninstalled source tree
-    __version__ = "0.1.5"
+    __version__ = "0.2.0"
 
 __all__ = ["__version__"]
