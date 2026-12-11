@@ -1,26 +1,35 @@
 from __future__ import annotations
 
-import json
 import hashlib
-from pathlib import Path
+import json
 import re
-import subprocess
 import sqlite3
+import subprocess
 import urllib.parse
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from zotbatch import __version__
 from zotbatch.discovery import (
-    CandidatePaper, PdfHookSecurityError, _search_arxiv, build_fetch_plan,
-    deduplicate_candidates, validate_and_run_pdf_hook,
+    CandidatePaper,
+    PdfHookSecurityError,
+    _search_arxiv,
+    build_fetch_plan,
+    deduplicate_candidates,
+    validate_and_run_pdf_hook,
 )
-from zotbatch.kb import _split_frontmatter, kb_read, kb_search, stable_item_id, sync_kb_vault
+from zotbatch.kb import _split_frontmatter, kb_read, kb_search, sync_kb_vault
+from zotbatch.mcp_server import TOOL_DEFINITIONS
 from zotbatch.models import MetadataRecord
 from zotbatch.providers import MetadataResolver, ResolverConfig
-from zotbatch.zotero_local import ExistingLibraryIndex, ZoteroLibraryItem, ZoteroLibrarySnapshot, ZoteroLocalClient
-from zotbatch.mcp_server import TOOL_DEFINITIONS
+from zotbatch.zotero_local import (
+    ExistingLibraryIndex,
+    ZoteroLibraryItem,
+    ZoteroLibrarySnapshot,
+    ZoteroLocalClient,
+)
 
 
 def _snapshot(items: list[ZoteroLibraryItem], collections=None) -> ZoteroLibrarySnapshot:
