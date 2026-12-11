@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from zotbatch.identifiers import normalize_arxiv_id, normalize_doi
 from zotbatch.models import (
     AttachmentMode,
     Author,
@@ -35,7 +36,6 @@ from zotbatch.models import (
     utc_now_iso,
 )
 from zotbatch.pdf_extract import ARXIV_RE, DOI_RE, PMID_RE
-from zotbatch.identifiers import normalize_arxiv_id, normalize_doi
 from zotbatch.providers import (
     HttpGetFn,
     MetadataResolver,
@@ -376,7 +376,7 @@ def _candidate_reference(candidate: CandidatePaper) -> str:
     if arxiv:
         return f"arxiv:{arxiv}"
     stable = hashlib.sha256(
-        f"{normalize_title(candidate.metadata.title)}|{candidate.metadata.year}|{candidate.metadata.source}".encode("utf-8")
+        f"{normalize_title(candidate.metadata.title)}|{candidate.metadata.year}|{candidate.metadata.source}".encode()
     ).hexdigest()[:16]
     return f"candidate:{stable}"
 

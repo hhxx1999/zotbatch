@@ -24,8 +24,8 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from zotbatch.providers import HttpGetFn, default_http_get, normalize_title
 from zotbatch.identifiers import normalize_arxiv_id, normalize_doi
+from zotbatch.providers import HttpGetFn, default_http_get, normalize_title
 
 # Absolute ceiling so a malformed or hostile response can never spin forever.
 SAFETY_MAX_ITEMS = 100_000
