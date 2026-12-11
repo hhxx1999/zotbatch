@@ -109,51 +109,42 @@ var ZotBatchPreflightCore = (function () {
     }
     const titleIndex = new Map();
     for (const item of items) {
-      if (exactKeys.has(item.key) || !item.year || isGarbageTitle(item.title, item.authorCount > 0)) continue;
+      if (exactKeys.has(item.key) || isGarbageTitle(item.title, item.authorCount > 0)) continue;
       const titleKey = normalizeTitle(item.title);
       if (!titleKey) continue;
-      const key = titleKey + "\u0000" + item.year;
-      if (!titleIndex.has(key)) titleIndex.set(key, []);
-      titleIndex.get(key).push(item);
+      if (!titleIndex.has(titleKey)) titleIndex.set(titleKey, []);
+      titleIndex.get(titleKey).push(item);
     }
     const reviewGroups = [];
-    for (const [key, members] of titleIndex) {
-      if (members.length < 2) continue;
-      members.sort(compareKeepScore);
-      const [title, year] = key.split("\u0000");
-      reviewGroups.push({
-        groupId: "review-" + members.map((item) => item.key).sort().join("-"),
-        title, year, keeperKey: members[0].key, members, losers: members.slice(1),
-        noteCount: members.reduce((sum, item) => sum + item.userNoteCount, 0),
-        pinned: members.some((item) => item.userNoteCount > 0),
-        selected: false,
-      });
-    }
-    const noYearTitleIndex = new Map();
-    for (const item of items) {
-      if (exactKeys.has(item.key) || item.year || isGarbageTitle(item.title, item.authorCount > 0)) continue;
-      const titleKey = normalizeTitle(item.title);
-      if (titleKey.length < 20) continue;
-      if (!noYearTitleIndex.has(titleKey)) noYearTitleIndex.set(titleKey, []);
-      noYearTitleIndex.get(titleKey).push(item);
-    }
     const noYearGroups = [];
-    for (const [title, members] of noYearTitleIndex) {
+    for (const [title, members] of titleIndex) {
       if (members.length < 2) continue;
       members.sort(compareKeepScore);
-      const groupId = "no-year-" + members.map((item) => item.key).sort().join("-");
-      noYearGroups.push({
-        groupId,
-        matchType: "同标题 + 至少一条年份缺失",
+      const years = members.map((item) => item.year);
+      const allSameYear = Boolean(years[0]) && years.every((year) => year === years[0]);
+      if (!allSameYear && title.length < 20) continue;
+      const common = {
         title: members[0].title,
-        year: "",
+        year: allSameYear ? years[0] : "",
         keeperKey: members[0].key,
         members,
-        losers: members.filter((item) => item.key !== members[0].key),
+        losers: members.slice(1),
         noteCount: members.reduce((sum, item) => sum + item.userNoteCount, 0),
         pinned: members.some((item) => item.userNoteCount > 0),
         selected: false,
-      });
+      };
+      if (allSameYear) {
+        reviewGroups.push({
+          ...common,
+          groupId: "review-" + members.map((item) => item.key).sort().join("-"),
+        });
+      } else {
+        noYearGroups.push({
+          ...common,
+          groupId: "no-year-" + members.map((item) => item.key).sort().join("-"),
+          matchType: "同标题 + 存在年份缺失或年份不一致",
+        });
+      }
     }
     const missingPdf = { A: [], B: [], C: [] };
     for (const item of items) {
@@ -169,7 +160,7 @@ var ZotBatchPreflightCore = (function () {
     reviewGroups.sort((a, b) => a.groupId.localeCompare(b.groupId));
     noYearGroups.sort((a, b) => a.groupId.localeCompare(b.groupId));
     const warnings = noYearGroups.length > 500
-      ? [`无年份同标题复核组共 ${noYearGroups.length} 组，数量较多；列表未截断，请分批人工复核。`]
+      ? [`无年份或跨年份同标题复核组共 ${noYearGroups.length} 组，数量较多；列表未截断，请分批人工复核。`]
       : [];
     return { scanned: items.length, exactGroups, reviewGroups, noYearGroups, missingPdf, warnings };
   }
@@ -186,7 +177,7 @@ var ZotBatchPreflightCore = (function () {
   }
 
   function toMarkdown(result) {
-    const lines = ["# ZotBatch 只读预检报告", "", `扫描文献条目：${result.scanned}`, `精确重复组：${result.exactGroups.length}`, `同标题年份待人工复核：${result.reviewGroups.length}`, `无年份同标题待人工复核：${result.noYearGroups.length}`, ""];
+    const lines = ["# ZotBatch 只读预检报告", "", `扫描文献条目：${result.scanned}`, `精确重复组：${result.exactGroups.length}`, `同标题年份待人工复核：${result.reviewGroups.length}`, `无年份或跨年份同标题待人工复核：${result.noYearGroups.length}`, ""];
     for (const warning of result.warnings || []) lines.push(`> 警告：${warning}`, "");
     const addGroups = (heading, groups, defaultMatch) => {
       lines.push(`## ${heading}`, "");
@@ -198,7 +189,7 @@ var ZotBatchPreflightCore = (function () {
     };
     addGroups("精确标识重复", result.exactGroups, "精确标识");
     addGroups("同标题年份（仅供人工复核）", result.reviewGroups, "同标题 + 四位年份");
-    addGroups("无年份同标题（仅供人工复核）", result.noYearGroups, "同标题 + 至少一条年份缺失");
+    addGroups("无年份或跨年份同标题（仅供人工复核）", result.noYearGroups, "同标题 + 存在年份缺失或年份不一致");
     lines.push("## 缺 PDF 清单", "");
     for (const bucket of ["A", "B", "C"]) {
       lines.push(`### ${bucket} 桶（${result.missingPdf[bucket].length}）`, "");

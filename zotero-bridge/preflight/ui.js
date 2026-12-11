@@ -182,7 +182,7 @@ var ZotBatchPreflightUI = (function () {
       shell.appendChild(textElement(doc, "p", "点击“扫描当前文库”生成预检报告。"));
       shell.appendChild(makeButton(doc, "扫描当前文库", "scan"));
     } else {
-      const summary = textElement(doc, "div", `文献 ${model.scanned} 条 · 精确重复 ${model.exactGroups.length} 组 · 同标题年份待复核 ${model.reviewGroups.length} 组 · 无年份同标题 ${model.noYearGroups.length} 组 · 缺 PDF ${model.missingPdf.A.length + model.missingPdf.B.length + model.missingPdf.C.length} 条`, "zbp-summary");
+      const summary = textElement(doc, "div", `文献 ${model.scanned} 条 · 精确重复 ${model.exactGroups.length} 组 · 同标题年份待复核 ${model.reviewGroups.length} 组 · 无年份或跨年份同标题 ${model.noYearGroups.length} 组 · 缺 PDF ${model.missingPdf.A.length + model.missingPdf.B.length + model.missingPdf.C.length} 条`, "zbp-summary");
       shell.appendChild(summary);
       for (const warning of model.warnings || []) shell.appendChild(textElement(doc, "p", warning, "zbp-warning"));
       const pinned = model.exactGroups.filter((group) => group.pinned).concat(model.reviewGroups.filter((group) => group.pinned), model.noYearGroups.filter((group) => group.pinned));
@@ -200,7 +200,7 @@ var ZotBatchPreflightUI = (function () {
       const review = textElement(doc, "div", undefined, "zbp-list");
       for (const group of model.reviewGroups) if (!group.pinned) renderGroup(doc, review, group, true);
       shell.appendChild(review);
-      shell.appendChild(textElement(doc, "h2", "无年份同标题 · 需人工复核"));
+      shell.appendChild(textElement(doc, "h2", "无年份或跨年份同标题 · 需人工复核"));
       const noYear = textElement(doc, "div", undefined, "zbp-list");
       for (const group of model.noYearGroups) if (!group.pinned) renderGroup(doc, noYear, group, true);
       shell.appendChild(noYear);
