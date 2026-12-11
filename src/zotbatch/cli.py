@@ -209,10 +209,15 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 
 
 def _make_importer(args: argparse.Namespace, fallback_dir: Path) -> Any:
+    if getattr(args, "recognize", False) and args.backend != "connector":
+        raise ValueError("--recognize requires --backend connector")
     if args.backend == "bridge":
         return BridgeImporter(base_url=args.bridge_url, token=args.bridge_token)
     if args.backend == "connector":
-        return ConnectorImporter(base_url=args.zotero_url)
+        return ConnectorImporter(
+            base_url=args.zotero_url,
+            recognize=bool(getattr(args, "recognize", False)),
+        )
     if args.backend == "bibtex":
         out_dir = Path(args.bibtex_dir) if args.bibtex_dir else fallback_dir
         return BibtexImporter(output_dir=out_dir)
@@ -613,6 +618,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("--checkpoint", default=None, help="JSONL checkpoint file path")
     p_imp.add_argument("--resume", action="store_true", help="Skip items already marked created in checkpoint")
     p_imp.add_argument("--bibtex-dir", default=None, help="Output directory when --backend bibtex")
+    p_imp.add_argument(
+        "--recognize",
+        action="store_true",
+        help="(connector) Upload PDFs as standalone attachments and let Zotero auto-recognize metadata; unrecognized rows are reported as needs_review",
+    )
     p_imp.add_argument("--zotero-url", default=None)
     p_imp.add_argument("--bridge-url", default=None)
     p_imp.add_argument("--bridge-token", default=None)
@@ -650,6 +660,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--no-zotero-check", action="store_true")
     p_run.add_argument("--work-dir", default=None, help="Directory for plan/checkpoint/report artifacts")
     p_run.add_argument("--bibtex-dir", default=None)
+    p_run.add_argument(
+        "--recognize",
+        action="store_true",
+        help="(connector) Upload PDFs as standalone attachments and let Zotero auto-recognize metadata; unrecognized rows are reported as needs_review",
+    )
     p_run.add_argument("--zotero-url", default=None)
     p_run.add_argument("--timeout", type=float, default=None, help="Zotero Local API timeout in seconds (default 30)")
     p_run.add_argument("--bridge-url", default=None)
@@ -713,6 +728,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--download-dir", default=None)
     p_fetch.add_argument("--work-dir", default=None)
     p_fetch.add_argument("--bibtex-dir", default=None)
+    p_fetch.add_argument(
+        "--recognize",
+        action="store_true",
+        help="(connector) Upload PDFs as standalone attachments and let Zotero auto-recognize metadata; unrecognized rows are reported as needs_review",
+    )
     p_fetch.add_argument("--batch-id", default=None)
     p_fetch.add_argument("--allow-pdf-hook", action="store_true", help="Explicit opt-in for allowlisted ZOTBATCH_PDF_HOOK")
     p_fetch.add_argument("--no-zotero-check", action="store_true")

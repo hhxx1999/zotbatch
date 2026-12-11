@@ -110,6 +110,33 @@ zotbatch run ./papers --execute --backend connector --mode stored
 zotbatch run ./papers --execute --backend bibtex --offline
 ```
 
+### 4b. Let Zotero Recognize PDFs (`--backend connector --recognize`)
+
+`--recognize` uploads each PDF as a **standalone attachment** and lets Zotero's own
+"auto-recognize PDF" pipeline fill in the bibliographic metadata (title, authors, DOI,
+journal) — no separate metadata lookup needed for recognizable PDFs:
+
+```bash
+zotbatch run ./papers --execute --backend connector --recognize --mode stored
+```
+
+How it behaves:
+
+- Zotero creates the parent item; the report records its item key when the Local API can find it.
+- If Zotero cannot recognize a PDF (Connector API returns `204`), the PDF stays as a top-level
+  attachment and the row is reported as `needs_review`. The same PDF is **never uploaded twice**,
+  so a failed recognition cannot create a duplicate item.
+- If the upload times out or returns `5xx`, the outcome is unknown: the row becomes `needs_review`
+  and the PDF is **not** retried (it may already be in the library). Only a definitive
+  `404/405/501` (endpoint missing, nothing stored) falls back to `saveItems + saveAttachment`.
+- Items created this way carry **no** `zotbatch:batch-*` tag (Zotero creates them), so
+  `zotbatch rollback` cannot remove them. Use `--backend bridge` when batch rollback matters.
+- A recognition-failed row leaves a top-level PDF in the library. Clean it up before re-running,
+  otherwise a rerun uploads a second copy.
+- This uses Zotero's built-in Connector service (`127.0.0.1:23119/connector/...`), not the public
+  Web API. It is the same endpoint the official Zotero Connector uses; if a future Zotero version
+  removes it, `--recognize` falls back to the normal `saveItems + saveAttachment` path.
+
 ### 5. Roll Back a Batch (Bridge Backend)
 
 ```bash

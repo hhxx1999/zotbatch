@@ -4,6 +4,20 @@ All notable changes to `zotbatch` will be documented in this file.
 
 > **Independent versioning policy**: Python package (`pyproject.toml` / `zotbatch.__version__`) and the AGPL-3.0-or-later Zotero Bridge XPI (`zotero-bridge/manifest.json`) evolve independently when an iteration introduces no XPI changes.
 
+## [0.2.0] - 2026-12-11
+
+### Added (Zero-plugin PDF auto-recognition; Bridge XPI unchanged, remains 0.1.4)
+- **`--recognize` for `import` / `run` / `fetch` (`--backend connector`)**: uploads each PDF via the Connector's `/connector/saveStandaloneAttachment` and waits on `/connector/getRecognizedItem`, letting Zotero's own "auto-recognize PDF" pipeline fill the bibliographic metadata. Recognized items are recorded with their item key when the Local API can find it.
+- **No-duplicate failure policy**: when recognition returns `204`, the standalone PDF is kept as a top-level attachment and the row is reported as `needs_review`; the same PDF is never uploaded twice in one run. Only a definitive "endpoint missing" answer (`404/405/501`) falls back to the legacy `saveItems + saveAttachment` flow (nothing was stored); timeouts, connection resets and `5xx` mark the row `needs_review` without retrying, because the PDF may already be in the library.
+- Scenario tests in `tests/test_importers.py` cover five cases — success, recognition-204, endpoint missing (404 and 501 → legacy fallback), lost response, and 5xx/202 (→ `needs_review`, no re-upload) — spanning three outcomes: created / needs_review / legacy fallback.
+
+### Notes
+- Recognition-mode items carry **no** `zotbatch:batch-*` tag (Zotero creates them), so `zotbatch rollback` does not apply; use `--backend bridge` when batch rollback matters.
+- `--recognize` uses Zotero's built-in Connector service (`127.0.0.1:23119/connector/...`), the endpoint the official Zotero Connector uses — not the public Web API.
+
+### Known issues
+- Legacy fallback can leave an orphan parent item when `saveItems` succeeds but `saveAttachment` fails. The orphan carries the `zotbatch:batch-*` tag, so `zotbatch rollback <batch_id>` can remove it. Unchanged in this release (pre-existing behavior, not introduced by `--recognize`).
+
 ## [0.1.5] - 2026-12-10
 
 ### Added (M1 — No New Bridge Write Endpoints; Bridge XPI remains 0.1.4)

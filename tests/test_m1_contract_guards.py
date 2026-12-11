@@ -19,7 +19,7 @@ def test_g6_version_consistency_and_independent_xpi_version() -> None:
     m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_text, re.MULTILINE)
     assert m is not None
     py_ver = m.group(1)
-    assert py_ver == "0.1.5"
+    assert py_ver == "0.2.0"
     assert __version__ == py_ver
 
     manifest = json.loads((REPO_ROOT / "zotero-bridge" / "manifest.json").read_text(encoding="utf-8"))

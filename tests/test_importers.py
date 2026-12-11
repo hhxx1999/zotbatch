@@ -17,6 +17,16 @@ from zotbatch.providers import MetadataResolver, ResolverConfig
 from zotbatch.scanner import scan_directory
 
 
+def test_recognize_flag_requires_connector_backend() -> None:
+    from types import SimpleNamespace
+
+    from zotbatch.cli import _make_importer
+
+    args = SimpleNamespace(backend="bridge", recognize=True)
+    with pytest.raises(ValueError, match="connector"):
+        _make_importer(args, Path("."))
+
+
 def _start_server(handler_cls: type[BaseHTTPRequestHandler]) -> tuple[HTTPServer, str]:
     server = HTTPServer(("127.0.0.1", 0), handler_cls)
     port = server.server_address[1]
@@ -173,3 +183,155 @@ def test_bibtex_importer_writes_valid_bundle(sample_pdf_corpus: Path, tmp_path: 
     assert "application/pdf" in bib_text
     assert "zotbatch:batch-bib01" in bib_text
     assert "Attention Is All You Need" in bib_text
+
+
+def test_connector_recognize_mode_success_and_failure(sample_pdf_corpus: Path) -> None:
+    standalone_calls: list[tuple[dict, int]] = []
+    recognized_calls: list[dict] = []
+    saved_items: list[dict] = []
+    saved_attachments: list[tuple[dict, int]] = []
+    behavior = {"standalone": "ok", "recognize": "ok"}
+
+    class MockHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            return
+
+        def _json(self, code: int, obj: dict | None) -> None:
+            raw = b"" if obj is None else json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            if obj is not None:
+                self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/connector/ping":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"Zotero is running")
+                return
+            if self.path.startswith("/api/users/0/items?q="):
+                self._json(200, [])
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            if self.path == "/connector/saveStandaloneAttachment":
+                mode = behavior["standalone"]
+                if mode == "missing404":
+                    self._json(404, {"error": "not found"})
+                    return
+                if mode == "missing501":
+                    self._json(501, {"error": "not implemented"})
+                    return
+                if mode == "error":
+                    self._json(500, {"error": "boom"})
+                    return
+                standalone_calls.append((json.loads(self.headers.get("X-Metadata", "{}")), len(raw)))
+                if mode == "lost":
+                    # PDF recorded by the server, but the response never arrives.
+                    self.close_connection = True
+                    return
+                if mode == "odd202":
+                    self._json(202, {"queued": True})
+                    return
+                self._json(201, {"canRecognize": True})
+                return
+            if self.path == "/connector/getRecognizedItem":
+                recognized_calls.append(json.loads(raw.decode("utf-8")))
+                if behavior["recognize"] == "ok":
+                    self._json(200, {"title": "Recognized", "itemType": "journalArticle"})
+                else:
+                    self._json(204, None)
+                return
+            if self.path == "/connector/saveItems":
+                saved_items.append(json.loads(raw.decode("utf-8")))
+                self.send_response(201)
+                self.end_headers()
+                return
+            if self.path == "/connector/saveAttachment":
+                saved_attachments.append((json.loads(self.headers.get("X-Metadata", "{}")), len(raw)))
+                self.send_response(201)
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    server, url = _start_server(MockHandler)
+    try:
+        records = scan_directory(sample_pdf_corpus)
+        resolved = MetadataResolver(ResolverConfig(offline=True)).resolve_batch(records)
+        plan = build_import_plan(resolved, attachment_mode="stored")
+
+        # 1. Recognition succeeds: Zotero creates the parent items, so the legacy
+        #    saveItems + saveAttachment flow must not run at all.
+        report = ConnectorImporter(base_url=url, recognize=True).run(plan, dry_run=False)
+        assert report.summary()["created"] == 2
+        assert len(standalone_calls) == 2
+        assert len(recognized_calls) == 2
+        assert all(meta["sessionID"] for meta, _ in standalone_calls)
+        assert saved_items == []
+        assert saved_attachments == []
+
+        # 2. Recognition returns 204: the standalone PDF is kept, the row becomes
+        #    needs_review, and we must NOT upload the same PDF again.
+        behavior["recognize"] = "none"
+        before_standalone = len(standalone_calls)
+        report2 = ConnectorImporter(base_url=url, recognize=True).run(plan, dry_run=False)
+        assert report2.summary()["created"] == 0
+        assert report2.summary()["needs_review"] == 3
+        assert len(standalone_calls) == before_standalone + 2
+        assert saved_items == []
+        assert saved_attachments == []
+
+        # 3. Endpoint genuinely missing (404): nothing was stored, so the legacy
+        #    parent + child import is the safe fallback.
+        behavior["standalone"] = "missing404"
+        before_saved = (len(saved_items), len(saved_attachments))
+        report3 = ConnectorImporter(base_url=url, recognize=True).run(plan, dry_run=False)
+        assert report3.summary()["created"] == 2
+        assert (len(saved_items), len(saved_attachments)) == (before_saved[0] + 2, before_saved[1] + 2)
+
+        # 3b. 501 ("not implemented") is the same class of answer as 404: safe to fall back.
+        behavior["standalone"] = "missing501"
+        before_saved = (len(saved_items), len(saved_attachments))
+        report3b = ConnectorImporter(base_url=url, recognize=True).run(plan, dry_run=False)
+        assert report3b.summary()["created"] == 2
+        assert (len(saved_items), len(saved_attachments)) == (before_saved[0] + 2, before_saved[1] + 2)
+
+        # 4. Upload lands but the response is lost (timeout / connection reset):
+        #    the row must become needs_review WITHOUT re-uploading the PDF (superagent B1).
+        behavior["standalone"] = "lost"
+        before_standalone = len(standalone_calls)
+        before_saved = (len(saved_items), len(saved_attachments))
+        report4 = ConnectorImporter(base_url=url, recognize=True).run(plan, dry_run=False)
+        assert report4.summary()["created"] == 0
+        assert report4.summary()["needs_review"] == 3
+        assert len(standalone_calls) == before_standalone + 2
+        assert (len(saved_items), len(saved_attachments)) == before_saved
+
+        # 5. 5xx: outcome unknown too, so no legacy re-upload.
+        behavior["standalone"] = "error"
+        before_standalone = len(standalone_calls)
+        before_saved = (len(saved_items), len(saved_attachments))
+        report5 = ConnectorImporter(base_url=url, recognize=True).run(plan, dry_run=False)
+        assert report5.summary()["created"] == 0
+        assert report5.summary()["needs_review"] == 3
+        assert len(standalone_calls) == before_standalone
+        assert (len(saved_items), len(saved_attachments)) == before_saved
+
+        # 6. 2xx but not 200/201 (202 Accepted): outcome unknown, no legacy re-upload.
+        behavior["standalone"] = "odd202"
+        before_standalone = len(standalone_calls)
+        before_saved = (len(saved_items), len(saved_attachments))
+        report6 = ConnectorImporter(base_url=url, recognize=True).run(plan, dry_run=False)
+        assert report6.summary()["created"] == 0
+        assert report6.summary()["needs_review"] == 3
+        assert len(standalone_calls) == before_standalone + 2
+        assert (len(saved_items), len(saved_attachments)) == before_saved
+    finally:
+        server.shutdown()

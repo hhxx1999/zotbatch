@@ -117,6 +117,28 @@ zotbatch run ./papers --execute --backend connector --mode stored
 zotbatch run ./papers --execute --backend bibtex --offline
 ```
 
+### 4b. 让 Zotero 自己识别 PDF（`--backend connector --recognize`）
+
+加 `--recognize` 后，每篇 PDF 会作为**独立附件**上传，由 Zotero 自带的「自动识别 PDF」管线回填
+题录（标题、作者、DOI、期刊）——能识别的 PDF 不需要我们另做元数据查询：
+
+```bash
+zotbatch run ./papers --execute --backend connector --recognize --mode stored
+```
+
+行为说明：
+
+- Zotero 自己建父条目；报告里会尽量回填它的 item key（通过本地 API 反查）。
+- 识别失败时（Connector 返回 `204`），PDF 留在库中成为顶层附件，该行记 `needs_review`；
+  **不会重复上传同一份 PDF**，所以识别失败不会产生重复条目。
+- 上传超时或返回 `5xx` 时结果未知：该行记 `needs_review`，**不重试**（PDF 可能已经入库）。
+  只有明确的 `404/405/501`（端点不存在、什么都没存下）才回退到 `saveItems + saveAttachment`。
+- 这样建出的条目**没有** `zotbatch:batch-*` 标签（条目是 Zotero 建的），`zotbatch rollback`
+  删不掉；需要按批次回滚时请用 `--backend bridge`。
+- 识别失败会留一个顶层 PDF 附件；重跑前先清掉，否则重跑会再传一份。
+- 用的是 Zotero 自带 Connector 服务（`127.0.0.1:23119/connector/...`，官方连接器同款），
+  不是公开 Web API；若将来 Zotero 删掉这个端点，会自动回退到 `saveItems + saveAttachment` 常规路径。
+
 ### 5. 一键安全回滚（Bridge 后端）
 
 ```bash
