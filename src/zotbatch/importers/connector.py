@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from zotbatch.importers.base import BaseImporter
 from zotbatch.models import ImportItemResult, ImportPlan, PlanItem
@@ -136,9 +136,9 @@ class ConnectorImporter(BaseImporter):
             data = entry.get("data") or {}
             if doi_norm:
                 if str(data.get("DOI", "")).strip().lower() == doi_norm:
-                    return entry.get("key")
+                    return cast(str | None, entry.get("key"))
             elif str(data.get("title", "")).strip() == title.strip():
-                return entry.get("key")
+                return cast(str | None, entry.get("key"))
         return None
 
     # ------------------------------------------------------------------
