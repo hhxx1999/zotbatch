@@ -111,18 +111,17 @@ var ZotBatchPreflightCore = (function () {
     for (const item of items) {
       if (exactKeys.has(item.key) || isGarbageTitle(item.title, item.authorCount > 0)) continue;
       const titleKey = normalizeTitle(item.title);
-      if (!titleKey) continue;
+      if (titleKey.length < 20) continue;
       if (!titleIndex.has(titleKey)) titleIndex.set(titleKey, []);
       titleIndex.get(titleKey).push(item);
     }
     const reviewGroups = [];
     const noYearGroups = [];
-    for (const [title, members] of titleIndex) {
+    for (const members of titleIndex.values()) {
       if (members.length < 2) continue;
       members.sort(compareKeepScore);
       const years = members.map((item) => item.year);
       const allSameYear = Boolean(years[0]) && years.every((year) => year === years[0]);
-      if (!allSameYear && title.length < 20) continue;
       const common = {
         title: members[0].title,
         year: allSameYear ? years[0] : "",

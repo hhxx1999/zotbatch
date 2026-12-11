@@ -32,7 +32,7 @@ test("exact DOI and arXiv groups plus title-year review reproduce the 94-group s
       serial++;
       fixture.push({
         key: `K${serial}`,
-        title: `Research paper ${group + 1}`,
+        title: `Research paper ${group + 1} with a sufficiently descriptive title`,
         date: "2021",
         authorCount: 1,
         doi: isExact ? `10.1000/example.${group}` : "",
@@ -78,6 +78,8 @@ test("same-title groups route complete same-year matches to review and missing o
     { key: "A2", title: "This is a sufficiently long exact DOI paper title", doi: "10.1000/x", date: "" },
     { key: "B1", title: "Short title", date: "" },
     { key: "B2", title: "Short title", date: "" },
+    { key: "S1", title: "A short title", date: "2020" },
+    { key: "S2", title: "A short title", date: "2020" },
     { key: "C1", title: "https://example.org/this-is-long-enough.pdf", date: "" },
     { key: "C2", title: "https://example.org/this-is-long-enough.pdf", date: "" },
     { key: "D1", title: "Same long title with both years known", date: "2020" },
