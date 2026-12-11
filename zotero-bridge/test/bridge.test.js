@@ -16,6 +16,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const SRC = path.join(__dirname, "..", "bridge-server.js");
+const MANIFEST = path.join(__dirname, "..", "manifest.json");
 
 function makeEnv() {
   const db = {
@@ -269,4 +270,16 @@ test("header terminator detection is exact", () => {
   assert.equal(bridge._internals.findHeaderEnd(new Uint8Array([13, 10, 13, 10])), 0);
   assert.equal(bridge._internals.findHeaderEnd(new Uint8Array([65, 13, 10, 13, 10])), 1);
   assert.equal(bridge._internals.findHeaderEnd(new Uint8Array([13, 10, 13])), -1);
+});
+
+test("health version is injected from the plugin manifest version", async () => {
+  const { bridge } = makeEnv();
+  const { version } = JSON.parse(fs.readFileSync(MANIFEST, "utf8"));
+  const bootstrap = fs.readFileSync(path.join(__dirname, "..", "bootstrap.js"), "utf8");
+  assert.match(bootstrap, /startup\(\{ rootURI, version \}\)/);
+  assert.match(bootstrap, /ZotBatchBridge\.start\(\{ version \}\)/);
+  bridge._internals.setVersion(version);
+  const response = await bridge._internals.routeRequest("GET", "/health", {}, "");
+  assert.equal(response.status, 200);
+  assert.equal(response.json.version, version);
 });

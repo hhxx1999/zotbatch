@@ -12,7 +12,7 @@
  */
 var ZotBatchBridge = (function () {
   const DEFAULT_PORT = 23120;
-  const PLUGIN_VERSION = "0.1.1";
+  let pluginVersion = "unknown";
   const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB metadata JSON cap
   const IDEMPOTENCY_MAX_ENTRIES = 5000;
 
@@ -44,7 +44,7 @@ var ZotBatchBridge = (function () {
         {
           port,
           token,
-          version: PLUGIN_VERSION,
+          version: pluginVersion,
           updatedAt: new Date().toISOString(),
         },
         null,
@@ -336,7 +336,7 @@ var ZotBatchBridge = (function () {
         json: {
           ok: true,
           plugin: "zotbatch-bridge",
-          version: PLUGIN_VERSION,
+          version: pluginVersion,
           zoteroVersion: typeof Zotero !== "undefined" ? Zotero.version : "unknown",
           port: activePort,
           idempotencyEntries: idempotency.size,
@@ -523,12 +523,20 @@ var ZotBatchBridge = (function () {
       resetIdempotency() {
         idempotency.clear();
       },
+      setVersion(version) {
+        pluginVersion = String(version || "unknown");
+      },
+      routeRequest,
       idempotencySize() {
         return idempotency.size;
       },
     },
 
-    async start(port = DEFAULT_PORT) {
+    async start(portOrOptions = DEFAULT_PORT) {
+      const port = typeof portOrOptions === "number" ? portOrOptions : DEFAULT_PORT;
+      if (portOrOptions && typeof portOrOptions === "object") {
+        pluginVersion = String(portOrOptions.version || "unknown");
+      }
       if (serverSocket) return;
       // 2026-12-09 审核 C3：端口被占时旧版直接 reject ⇒ 插件「装了但没工作」，只在日志留一行。
       //   现在依次试 port / port+1 / port+2，全占用才抛错；token 只在**绑定成功后**才落盘，

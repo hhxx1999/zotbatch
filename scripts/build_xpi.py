@@ -15,6 +15,7 @@ import zipfile
 from pathlib import Path
 
 REQUIRED_FILES = ("manifest.json", "bootstrap.js", "bridge-server.js", "LICENSE")
+PACKAGE_DIRECTORIES = ("preflight",)
 
 _FIXED_DATE = (1980, 1, 1, 0, 0, 0)
 _FIXED_ATTR = 0o100644 << 16
@@ -64,6 +65,28 @@ def _check_balanced_braces(source: str, filename: str) -> None:
             in_block_comment = True
             i += 2
             continue
+        if ch == "/":
+            previous = next((char for char in reversed(source[:i]) if not char.isspace()), "")
+            if previous in "=(:,[!&|?{;":
+                # Skip JavaScript regex literals, including escaped slashes and character classes.
+                j = i + 1
+                in_class = False
+                while j < n:
+                    if source[j] == "\\":
+                        j += 2
+                        continue
+                    if source[j] == "[":
+                        in_class = True
+                    elif source[j] == "]":
+                        in_class = False
+                    elif source[j] == "/" and not in_class:
+                        j += 1
+                        while j < n and source[j].isalpha():
+                            j += 1
+                        break
+                    j += 1
+                i = j
+                continue
         if ch in ("'", '"', "`"):
             in_str = ch
             i += 1
@@ -81,13 +104,29 @@ def _check_balanced_braces(source: str, filename: str) -> None:
         raise ValueError(f"Unclosed delimiters {stack} in {filename}")
 
 
+def _package_files(src_dir: Path) -> list[str]:
+    """Return the explicit root files plus recursively listed plugin modules."""
+    files = list(REQUIRED_FILES)
+    for rel_dir in PACKAGE_DIRECTORIES:
+        directory = src_dir / rel_dir
+        if not directory.is_dir():
+            raise FileNotFoundError(f"Missing required plugin directory: {directory}")
+        files.extend(
+            path.relative_to(src_dir).as_posix()
+            for path in directory.rglob("*")
+            if path.is_file() and not path.is_symlink()
+        )
+    return sorted(files)
+
+
 def build_xpi(repo_root: Path | None = None, output_path: Path | None = None) -> Path:
     root = repo_root or Path(__file__).resolve().parent.parent
     src_dir = root / "zotero-bridge"
     out = output_path or (root / "dist" / "zotbatch-bridge.xpi")
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    for rel in REQUIRED_FILES:
+    package_files = _package_files(src_dir)
+    for rel in package_files:
         f = src_dir / rel
         if not f.is_file():
             raise FileNotFoundError(f"Missing required plugin file: {f}")
@@ -97,11 +136,12 @@ def build_xpi(repo_root: Path | None = None, output_path: Path | None = None) ->
     if not zotero_app.get("id") or not zotero_app.get("strict_min_version"):
         raise ValueError("manifest.json missing applications.zotero.id or strict_min_version")
 
-    for js_file in ("bootstrap.js", "bridge-server.js"):
-        _check_balanced_braces((src_dir / js_file).read_text(encoding="utf-8"), js_file)
+    for js_file in package_files:
+        if js_file.endswith(".js"):
+            _check_balanced_braces((src_dir / js_file).read_text(encoding="utf-8"), js_file)
 
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=_COMPRESS_LEVEL) as zf:
-        for rel in REQUIRED_FILES:
+        for rel in package_files:
             info = zipfile.ZipInfo(rel, date_time=_FIXED_DATE)
             info.compress_type = zipfile.ZIP_DEFLATED
             info.create_system = 0
