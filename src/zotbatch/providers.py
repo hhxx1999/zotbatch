@@ -20,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from zotbatch import __version__
 from zotbatch.models import Author, MetadataRecord, ResolvedEntry, ScanRecord
 
 HttpGetFn = Callable[[str, dict[str, str], float], tuple[int, bytes]]
@@ -226,9 +227,9 @@ class MetadataResolver:
         self.http_post_json = http_post_json
 
     def _headers(self) -> dict[str, str]:
-        ua = "zotbatch/0.1.1 (https://github.com/hhxx1999/zotbatch)"
+        ua = f"zotbatch/{__version__} (https://github.com/hhxx1999/zotbatch)"
         if self.config.mailto:
-            ua = f"zotbatch/0.1.0 (mailto:{self.config.mailto})"
+            ua = f"zotbatch/{__version__} (mailto:{self.config.mailto})"
         return {"User-Agent": ua, "Accept": "application/json"}
 
     def _fetch_crossref_by_doi(self, doi: str) -> MetadataRecord | None:

@@ -35,6 +35,7 @@ from zotbatch.models import (
     utc_now_iso,
 )
 from zotbatch.pdf_extract import ARXIV_RE, DOI_RE, PMID_RE
+from zotbatch.identifiers import normalize_arxiv_id, normalize_doi
 from zotbatch.providers import (
     HttpGetFn,
     MetadataResolver,
@@ -93,14 +94,11 @@ class CandidatePaper:
 
 
 def _norm_doi(doi: str) -> str:
-    cleaned = doi.strip().lower()
-    cleaned = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", cleaned)
-    return cleaned.rstrip(".,;)")
+    return normalize_doi(doi)
 
 
 def _norm_arxiv(arxiv_id: str) -> str:
-    cleaned = re.sub(r"^arxiv:", "", arxiv_id.strip(), flags=re.IGNORECASE)
-    return re.sub(r"v\d+$", "", cleaned.lower())
+    return normalize_arxiv_id(arxiv_id)
 
 
 def _title_similarity(a: str, b: str) -> float:
@@ -257,8 +255,12 @@ def _search_arxiv(
     limit: int,
     timeout: float,
     http_get: HttpGetFn,
+    year_from: int | None = None,
 ) -> list[CandidatePaper]:
-    url = f"https://export.arxiv.org/api/query?search_query=all:{urllib.parse.quote(query)}&start=0&max_results={limit}"
+    search_query = f"all:{query}"
+    if year_from is not None:
+        search_query += f" AND submittedDate:[{int(year_from)}01010000 TO 999912312359]"
+    url = f"https://export.arxiv.org/api/query?search_query={urllib.parse.quote(search_query, safe=':[]')}&start=0&max_results={limit}"
     try:
         status, body = http_get(url, {"User-Agent": DEFAULT_UA}, timeout)
         if status != 200:
@@ -326,6 +328,14 @@ def deduplicate_candidates(candidates: list[CandidatePaper]) -> list[CandidatePa
             existing = by_arxiv.get(arxiv)
 
         if existing is not None:
+            if doi:
+                if not _norm_doi(existing.metadata.doi):
+                    existing.metadata.doi = cand.metadata.doi
+                by_doi[doi] = existing
+            if arxiv:
+                if not _norm_arxiv(existing.metadata.arxiv_id):
+                    existing.metadata.arxiv_id = cand.metadata.arxiv_id
+                by_arxiv[arxiv] = existing
             # Enrich OA PDF URL / citations if the duplicate source has better info
             if not existing.oa_pdf_url and cand.oa_pdf_url:
                 existing.oa_pdf_url = cand.oa_pdf_url
@@ -346,8 +356,8 @@ def deduplicate_candidates(candidates: list[CandidatePaper]) -> list[CandidatePa
         for j in range(i + 1, len(kept)):
             sim = _title_similarity(kept[i].metadata.title, kept[j].metadata.title)
             if sim >= 0.85:
-                id_i = kept[i].metadata.doi or kept[i].metadata.arxiv_id or f"idx:{i}"
-                id_j = kept[j].metadata.doi or kept[j].metadata.arxiv_id or f"idx:{j}"
+                id_i = _candidate_reference(kept[i])
+                id_j = _candidate_reference(kept[j])
                 kept[i].possible_duplicate = True
                 kept[j].possible_duplicate = True
                 if id_j not in kept[i].possible_duplicate_of:
@@ -356,6 +366,19 @@ def deduplicate_candidates(candidates: list[CandidatePaper]) -> list[CandidatePa
                     kept[j].possible_duplicate_of.append(id_i)
 
     return kept
+
+
+def _candidate_reference(candidate: CandidatePaper) -> str:
+    doi = _norm_doi(candidate.metadata.doi)
+    if doi:
+        return f"doi:{doi}"
+    arxiv = _norm_arxiv(candidate.metadata.arxiv_id)
+    if arxiv:
+        return f"arxiv:{arxiv}"
+    stable = hashlib.sha256(
+        f"{normalize_title(candidate.metadata.title)}|{candidate.metadata.year}|{candidate.metadata.source}".encode("utf-8")
+    ).hexdigest()[:16]
+    return f"candidate:{stable}"
 
 
 def search_literature(
@@ -381,7 +404,7 @@ def search_literature(
             _search_crossref(query, limit=limit, year_from=year_from, mailto=eff_mailto, timeout=timeout, http_get=http_get)
         )
     if "arxiv" in sources:
-        raw.extend(_search_arxiv(query, limit=limit, timeout=timeout, http_get=http_get))
+        raw.extend(_search_arxiv(query, limit=limit, timeout=timeout, http_get=http_get, year_from=year_from))
 
     deduped = deduplicate_candidates(raw)
     deduped.sort(key=lambda c: (c.oa_status == "open_access", c.cited_by_count, c.metadata.confidence), reverse=True)
@@ -480,7 +503,10 @@ def validate_and_run_pdf_hook(
     if not tokens:
         raise PdfHookSecurityError("ZOTBATCH_PDF_HOOK command template is empty.")
 
-    exe_name = Path(tokens[0]).name.lower()
+    if "{" in tokens[0] or "}" in tokens[0]:
+        raise PdfHookSecurityError("Executable token cannot contain placeholders or untrusted metadata.")
+    final_executable = tokens[0]
+    exe_name = Path(final_executable).name.lower()
     allowed_lower = {a.strip().lower() for a in allowlist if a.strip()}
     if not allowed_lower:
         raise PdfHookSecurityError(
@@ -491,10 +517,17 @@ def validate_and_run_pdf_hook(
             f"Executable '{exe_name}' is not in ZOTBATCH_PDF_HOOK_ALLOWLIST ({sorted(allowed_lower)})."
         )
 
-    cmd = [
+    # Keep the executable path outside substitution: DOI/title are untrusted and may
+    # never influence which program is launched.
+    cmd = [final_executable] + [
         t.replace("{doi}", doi).replace("{title}", title).replace("{output}", str(output_pdf_path))
-        for t in tokens
+        for t in tokens[1:]
     ]
+    final_exe_name = Path(cmd[0]).name.lower()
+    if final_exe_name not in allowed_lower:
+        raise PdfHookSecurityError(
+            f"Executable '{final_exe_name}' is not in ZOTBATCH_PDF_HOOK_ALLOWLIST ({sorted(allowed_lower)})."
+        )
     output_pdf_path.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)  # noqa: S603
     succeeded = proc.returncode == 0 and output_pdf_path.is_file() and output_pdf_path.read_bytes()[:4] == b"%PDF"
@@ -604,6 +637,8 @@ def build_fetch_plan(
     """Build an ImportPlan from discovered candidates enforcing strict dedup & Option A paywall tagging."""
     effective_batch_id = batch_id or uuid.uuid4().hex[:10]
     index = library_index or ExistingLibraryIndex()
+    index_dois = {_norm_doi(key): value for key, value in index.dois.items() if _norm_doi(key)}
+    index_arxivs = {_norm_arxiv(key): value for key, value in index.arxiv_ids.items() if _norm_arxiv(key)}
     deduped = deduplicate_candidates(candidates)
 
     col_path = [seg.strip() for seg in (root_collection or "").replace("\\", "/").split("/") if seg.strip()]
@@ -636,13 +671,13 @@ def build_fetch_plan(
             action = "skip_duplicate"
             duplicate_of = f"batch:{seen_arxivs[norm_arxiv]}"
             reason = f"Exact arXiv ({norm_arxiv}) already queued in batch ({duplicate_of})"
-        elif index.reachable and norm_doi and norm_doi in index.dois:
+        elif index.reachable and norm_doi and norm_doi in index_dois:
             action = "skip_duplicate"
-            duplicate_of = f"zotero:{index.dois[norm_doi]}"
+            duplicate_of = f"zotero:{index_dois[norm_doi]}"
             reason = f"Exact DOI ({norm_doi}) already exists in Zotero ({duplicate_of})"
-        elif index.reachable and norm_arxiv and norm_arxiv in index.arxiv_ids:
+        elif index.reachable and norm_arxiv and norm_arxiv in index_arxivs:
             action = "skip_duplicate"
-            duplicate_of = f"zotero:{index.arxiv_ids[norm_arxiv]}"
+            duplicate_of = f"zotero:{index_arxivs[norm_arxiv]}"
             reason = f"Exact arXiv ({norm_arxiv}) already exists in Zotero ({duplicate_of})"
         else:
             # Title similarity NEVER auto-skips or merges; flag possible_duplicate only
@@ -688,7 +723,8 @@ def build_fetch_plan(
                     reason += f" | OA PDF acquired via {pdf_src}"
             else:
                 # Option A: paywalled or no-PDF item receives zotbatch:needs-pdf tag
-                if not cand.oa_pdf_url or download_pdfs:
+                retrievable_later = bool(cand.oa_pdf_url or cand.pmc_id or meta.arxiv_id)
+                if download_pdfs or not retrievable_later:
                     if NEEDS_PDF_TAG not in meta.tags:
                         meta.tags.append(NEEDS_PDF_TAG)
                     paywall_tagged += 1

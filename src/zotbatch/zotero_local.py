@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from zotbatch.providers import HttpGetFn, default_http_get, normalize_title
+from zotbatch.identifiers import normalize_arxiv_id, normalize_doi
 
 # Absolute ceiling so a malformed or hostile response can never spin forever.
 SAFETY_MAX_ITEMS = 100_000
@@ -380,6 +381,7 @@ class ZoteroLocalClient:
         self.retries = max(0, int(retries))
         self.retry_backoff = max(0.0, float(retry_backoff))
         self.http_get = http_get
+        self._annotation_fetch_truncated = False
         self.sleep_fn = sleep_fn
 
     def _headers(self) -> dict[str, str]:
@@ -604,12 +606,13 @@ class ZoteroLocalClient:
         """Fetch PDF annotations on demand for a single PDF attachment via `/items/{key}/children`."""
         if not attachment_key.strip():
             return []
-        entries, _, _ = self._paginate_endpoint(
+        entries, _, truncated = self._paginate_endpoint(
             f"/api/users/0/items/{attachment_key}/children",
             limit=limit,
             max_pages=max_pages,
             cap=SAFETY_MAX_ITEMS,
         )
+        self._annotation_fetch_truncated = self._annotation_fetch_truncated or truncated
         anns: list[ZoteroAnnotation] = []
         seen_keys: set[str] = set()
         for entry in entries:
@@ -653,6 +656,7 @@ class ZoteroLocalClient:
         - `include_annotations=True` (used by `kb sync` — progressive disclosure):
           fetches annotations on demand per PDF attachment via `/items/{attachmentKey}/children`.
         """
+        self._annotation_fetch_truncated = False
         cols, cols_truncated = self.fetch_collections(limit=limit, max_pages=max_pages)
         col_path_by_key = {c.key: list(c.full_path) for c in cols}
 
@@ -801,10 +805,11 @@ class ZoteroLocalClient:
                         seen_ann_keys.add(ann.key)
                     items_by_key[att_obj.parent_item_key].annotations.append(ann)
 
-        truncated = cols_truncated or top_trunc or att_trunc
+        truncated = cols_truncated or top_trunc or att_trunc or self._annotation_fetch_truncated
         if truncated:
             warnings.append(
-                f"Zotero Local API read was truncated after {len(combined_raw)} raw items; "
+                f"Zotero Local API read was truncated after {len(combined_raw)} raw items"
+                f"{' or annotation pages' if self._annotation_fetch_truncated else ''}; "
                 "results may be incomplete."
             )
 
@@ -919,11 +924,11 @@ class ZoteroLocalClient:
                         index.attachment_filenames.setdefault(fname, key)
                     continue
 
-                doi = str(data.get("DOI") or "").strip().lower()
+                doi = normalize_doi(str(data.get("DOI") or ""))
                 if doi:
                     index.dois.setdefault(doi, key)
 
-                arxiv_id = _extract_arxiv_from_data(data).lower()
+                arxiv_id = normalize_arxiv_id(_extract_arxiv_from_data(data))
                 if arxiv_id:
                     index.arxiv_ids.setdefault(arxiv_id, key)
 

@@ -129,12 +129,15 @@ def _split_frontmatter(text: str) -> tuple[list[tuple[str, str]], str]:
     if not text.startswith("---\n") and not text.startswith("---\r\n"):
         return [], text
     normalized = text.replace("\r\n", "\n")
-    end_idx = normalized.find("\n---\n", 4)
-    if end_idx == -1:
+    fm_content = normalized[4:]
+    closing = re.search(r"(?m)^---[ \t]*$", fm_content)
+    if closing is None:
         return [], text
-
-    fm_raw = normalized[4:end_idx]
-    body = normalized[end_idx + 5 :]
+    fm_raw = fm_content[: closing.start()].removesuffix("\n")
+    body_start = 4 + closing.end()
+    body = normalized[body_start:]
+    if body.startswith("\n"):
+        body = body[1:]
 
     entries: list[tuple[str, str]] = []
     current_key: str | None = None
@@ -368,6 +371,18 @@ def sync_kb_vault(
     v_dir = vault_dir.resolve()
     s_dir = resolve_state_dir(v_dir, state_dir)
 
+    # Reject lossy filename collisions before creating directories, databases, or cards.
+    ids_to_keys: dict[str, str] = {}
+    for item in snapshot.items:
+        iid = stable_item_id(item)
+        original_key = (item.key or "").strip()
+        previous_key = ids_to_keys.get(iid)
+        if previous_key is not None and previous_key != original_key:
+            raise ValueError(f"stable item id collision: {previous_key!r} and {original_key!r} both map to {iid!r}")
+        if previous_key is not None:
+            raise ValueError(f"duplicate stable item id collision: {original_key!r} maps to {iid!r} more than once")
+        ids_to_keys[iid] = original_key
+
     papers_dir = v_dir / "papers"
     topics_dir = v_dir / "topics"
     index_dir = v_dir / "_index"
@@ -376,6 +391,8 @@ def sync_kb_vault(
 
     aliases_path = s_dir / "aliases.json"
     alias_history = _load_aliases(aliases_path)
+    previous_moc_path = index_dir / "MOC-Collections.md"
+    previous_moc = previous_moc_path.read_text(encoding="utf-8") if previous_moc_path.is_file() else ""
     synced_at = utc_now_iso()
 
     # Build deterministic topic slugs for all collections
@@ -410,16 +427,33 @@ def sync_kb_vault(
             iid = stable_item_id(item)
             citekey = make_human_citekey(item)
 
-            prev_aliases = alias_history.get(iid, [])
-            merged_aliases = list(dict.fromkeys([citekey, *prev_aliases]))
-            if item.title and item.title not in merged_aliases:
-                merged_aliases.append(item.title)
-            alias_history[iid] = list(dict.fromkeys([citekey, *prev_aliases]))
-
             card_path = papers_dir / f"{iid}.md"
             existing_text = card_path.read_text(encoding="utf-8") if card_path.is_file() else None
             if existing_text is not None:
                 cards_updated_preserving_notes += 1
+
+            prev_aliases = alias_history.get(iid, [])
+            user_aliases: list[str] = []
+            if existing_text is not None:
+                existing_entries, _ = _split_frontmatter(existing_text)
+                raw_aliases = next((value for key, value in existing_entries if key == "aliases"), "")
+                for line in raw_aliases.splitlines()[1:]:
+                    match = re.match(r"\s*-\s*(.*?)\s*$", line)
+                    if match:
+                        value = match.group(1)
+                        if value.startswith('"') and value.endswith('"'):
+                            try:
+                                value = str(json.loads(value))
+                            except json.JSONDecodeError:
+                                value = value[1:-1]
+                        elif value.startswith("'") and value.endswith("'"):
+                            value = value[1:-1].replace("''", "'")
+                        if value:
+                            user_aliases.append(value)
+            merged_aliases = list(dict.fromkeys([citekey, *prev_aliases, *user_aliases]))
+            if item.title and item.title not in merged_aliases:
+                merged_aliases.append(item.title)
+            alias_history[iid] = list(dict.fromkeys([citekey, *prev_aliases, *user_aliases]))
 
             rendered_md, user_notes = _render_card(
                 item,
@@ -499,6 +533,12 @@ def sync_kb_vault(
         (topics_dir / f"{slug}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     # Write global MOCs
+    old_slugs = set(re.findall(r"\[\[topics/([^|\]]+)", previous_moc))
+    current_slugs = set(topic_slugs.values())
+    for stale_slug in old_slugs - current_slugs:
+        stale_path = (topics_dir / f"{stale_slug}.md").resolve()
+        if stale_path.parent == topics_dir.resolve() and stale_path.is_file():
+            stale_path.unlink()
     col_moc = ["# Zotero Collections MOC", "", f"- **Synced at**: `{synced_at}`", ""]
     for cp in all_col_paths:
         slug = topic_slugs[cp]
@@ -700,14 +740,15 @@ def kb_search(
     try:
         if len(cleaned_q) < 3:
             mode = "like_short_query"
-            like_pat = f"%{cleaned_q}%"
+            escaped_q = cleaned_q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like_pat = f"%{escaped_q}%"
             rows = conn.execute(
                 """
                 SELECT item_id, zot_key, citekey, title, year, card_rel_path,
                        substr(abstract || ' ' || annotations_text || ' ' || user_notes, 1, 220) AS snippet
                 FROM docs_meta
-                WHERE title LIKE ? OR aliases_text LIKE ? OR tags_text LIKE ?
-                   OR abstract LIKE ? OR annotations_text LIKE ? OR user_notes LIKE ?
+                WHERE title LIKE ? ESCAPE '\\' OR aliases_text LIKE ? ESCAPE '\\' OR tags_text LIKE ? ESCAPE '\\'
+                   OR abstract LIKE ? ESCAPE '\\' OR annotations_text LIKE ? ESCAPE '\\' OR user_notes LIKE ? ESCAPE '\\'
                 LIMIT ?
                 """,
                 (like_pat, like_pat, like_pat, like_pat, like_pat, like_pat, limit),
@@ -757,13 +798,22 @@ def kb_read(
     s_dir = resolve_state_dir(v_dir, state_dir)
 
     target_id = identifier.strip()
-    card_path = v_dir / "papers" / f"{target_id}.md"
+    papers_dir = (v_dir / "papers").resolve()
+    if any(sep in target_id for sep in ("/", "\\")) or ".." in target_id or re.match(r"^[A-Za-z]:", target_id):
+        raise ValueError("Paper identifier must be a single Zotero key or alias, not a path")
+    card_path = (papers_dir / f"{target_id}.md").resolve()
+    if not card_path.is_relative_to(papers_dir):
+        raise ValueError("Resolved paper path escapes the vault papers directory")
 
     if not card_path.is_file():
         aliases = _load_aliases(s_dir / "aliases.json")
         for iid, alias_list in aliases.items():
             if target_id == iid or target_id in alias_list:
-                candidate = v_dir / "papers" / f"{iid}.md"
+                if any(sep in iid for sep in ("/", "\\")) or ".." in iid or re.match(r"^[A-Za-z]:", iid):
+                    raise ValueError("Alias index contains a path-like item identifier")
+                candidate = (papers_dir / f"{iid}.md").resolve()
+                if not candidate.is_relative_to(papers_dir):
+                    raise ValueError("Resolved alias path escapes the vault papers directory")
                 if candidate.is_file():
                     target_id = iid
                     card_path = candidate

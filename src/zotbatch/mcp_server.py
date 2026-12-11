@@ -119,6 +119,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
+                "timeout": {"type": "number", "description": "Local API timeout in seconds (default 30)"},
+                "include_annotations": {"type": "boolean", "default": False},
                 "collection": {"type": "string"},
                 "tag": {"type": "string"},
                 "item_type": {"type": "string"},
