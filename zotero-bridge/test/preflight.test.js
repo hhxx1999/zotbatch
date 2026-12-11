@@ -51,6 +51,54 @@ test("exact DOI and arXiv groups plus title-year review reproduce the 94-group s
   assert.ok(result.reviewGroups.every((group) => group.selected === false));
 });
 
+test("same normalized title with a missing year appears in the separate manual-review bucket", () => {
+  const title = "Liquid-state dipolarcaloric refrigeration cycle with nitrate-based salts";
+  const result = core.buildPreflight([
+    { key: "3YLUMUAE", title, date: "", pdfCount: 1, dateAdded: "2021-01-01" },
+    { key: "4XQ6Z2T4", title: `  ${title.toUpperCase()}  `, date: "", pdfCount: 1, dateAdded: "2021-02-01" },
+  ]);
+  assert.equal(result.exactGroups.length, 0);
+  assert.equal(result.reviewGroups.length, 0);
+  assert.equal(result.noYearGroups.length, 1);
+  const group = result.noYearGroups[0];
+  assert.match(group.groupId, /^no-year-/);
+  assert.equal(group.selected, false);
+  assert.deepEqual(Array.from(group.members, (item) => item.key).sort(), ["3YLUMUAE", "4XQ6Z2T4"]);
+  assert.equal(group.keeperKey, "3YLUMUAE");
+  const report = core.toMarkdown(result);
+  assert.match(report, /## 无年份同标题（仅供人工复核）/);
+  assert.match(report, /- 匹配依据：同标题 \+ 至少一条年份缺失/);
+});
+
+test("no-year groups exclude exact IDs, short or garbage titles, and fully dated groups", () => {
+  const result = core.buildPreflight([
+    { key: "A1", title: "This is a sufficiently long exact DOI paper title", doi: "10.1000/x", date: "" },
+    { key: "A2", title: "This is a sufficiently long exact DOI paper title", doi: "10.1000/x", date: "" },
+    { key: "B1", title: "Short title", date: "" },
+    { key: "B2", title: "Short title", date: "" },
+    { key: "C1", title: "https://example.org/this-is-long-enough.pdf", date: "" },
+    { key: "C2", title: "https://example.org/this-is-long-enough.pdf", date: "" },
+    { key: "D1", title: "Same long title with both years known", date: "2020" },
+    { key: "D2", title: "Same long title with both years known", date: "2021" },
+    { key: "E1", title: "Mixed year title must stay out of no-year bucket", date: "2020" },
+    { key: "E2", title: "Mixed year title must stay out of no-year bucket", date: "" },
+  ]);
+  assert.equal(result.noYearGroups.length, 0);
+});
+
+test("no-year review warns above 500 groups without truncating", () => {
+  const items = [];
+  for (let i = 0; i < 501; i++) {
+    const title = `Distinct sufficiently long research title number ${i}`;
+    items.push({ key: `A${i}`, title, date: "", pdfCount: 1 });
+    items.push({ key: `B${i}`, title, date: "", pdfCount: 1 });
+  }
+  const result = core.buildPreflight(items);
+  assert.equal(result.noYearGroups.length, 501);
+  assert.match(result.warnings[0], /501 组/);
+  assert.match(core.toMarkdown(result), /> 警告：无年份同标题复核组共 501 组/);
+});
+
 test("DOI/arXiv transitive matches collapse into one exact group", () => {
   const result = core.buildPreflight([
     { key: "A", title: "Paper A", doi: "10.1000/x", date: "2020" },
@@ -74,6 +122,20 @@ test("missing PDF items are assigned to exact-id, title-only, and junk buckets",
   assert.equal(result.missingPdf.A[0].selected, true);
   assert.equal(result.missingPdf.B[0].selected, false);
   assert.equal(result.missingPdf.C[0].selected, false);
+});
+
+test("C bucket promotion changes only the in-memory selected state", () => {
+  const result = core.buildPreflight([
+    { key: "A", title: "Exact identifier paper", doi: "10.1000/paper", pdfCount: 0 },
+    { key: "C", title: "A short file.pdf", pdfCount: 0 },
+  ]);
+  const cItem = result.missingPdf.C.find((item) => item.key === "C");
+  const aItem = result.missingPdf.A.find((item) => item.key === "A");
+  assert.equal(cItem.selected, false);
+  assert.equal(core.promoteToCandidate(result, "C"), true);
+  assert.equal(cItem.selected, true);
+  assert.equal(aItem.selected, true);
+  assert.equal(core.promoteToCandidate(result, "unknown"), false);
 });
 
 test("keeper choice and selection alter only the in-memory Markdown report", () => {
@@ -128,6 +190,7 @@ test("preflight UI delegates clicks at the root and contains no per-cell listene
   const ui = fs.readFileSync(path.join(ROOT, "preflight", "ui.js"), "utf8");
   assert.match(ui, /panel\.addEventListener\("click", onRootClick\)/);
   assert.match(ui, /panel\.addEventListener\("change", onRootChange\)/);
+  assert.match(ui, /promote-pdf/);
   assert.doesNotMatch(ui, /renderCell\s*\(/);
   assert.doesNotMatch(ui, /dataProvider[\s\S]{0,200}addEventListener/);
   assert.match(ui, /item\.addEventListener\("command", openPanel\)/);

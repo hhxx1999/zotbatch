@@ -136,7 +136,7 @@ var ZotBatchPreflightUI = (function () {
     }
     keep.appendChild(select);
     card.appendChild(keep);
-    if (titleReview) card.appendChild(textElement(doc, "p", "仅按同标题和四位年份聚合；默认不勾选，请人工判断是否为重复。", "zbp-warning"));
+    if (titleReview) card.appendChild(textElement(doc, "p", `${group.matchType || "仅按同标题和四位年份"}；默认不勾选，请人工判断是否为重复。`, "zbp-warning"));
     const list = textElement(doc, "ul", undefined, "zbp-members");
     for (const item of group.members) {
       const li = textElement(doc, "li", `${item.key} · ${item.title} · ${item.year || "年份未识别"} · PDF ${item.pdfCount} · 笔记 ${item.userNoteCount}`);
@@ -154,7 +154,17 @@ var ZotBatchPreflightUI = (function () {
     const summary = textElement(doc, "summary", `${bucket} 桶 · ${items.length} 条${collapsed ? "（默认折叠）" : ""}`);
     details.appendChild(summary);
     const list = textElement(doc, "div", undefined, "zbp-list");
-    for (const item of items) appendRow(doc, list, `${item.key} · ${item.title} · ${item.year || "年份未识别"}`, item.selected, { role: "pdf-select", key: item.key }, bucket === "A" ? "有 DOI/arXiv" : bucket === "B" ? "仅标题候选" : "疑似垃圾");
+    for (const item of items) {
+      const row = htmlElement(doc, "div");
+      row.className = "zbp-pdf-row";
+      appendRow(doc, row, `${item.key} · ${item.title} · ${item.year || "年份未识别"}`, item.selected, { role: "pdf-select", key: item.key }, bucket === "A" ? "有 DOI/arXiv" : bucket === "B" ? "仅标题候选" : "疑似垃圾");
+      if (bucket === "C") {
+        const promote = makeButton(doc, "改为候选", "promote-pdf");
+        promote.dataset.key = item.key;
+        row.appendChild(promote);
+      }
+      list.appendChild(row);
+    }
     details.appendChild(list);
     parent.appendChild(details);
   }
@@ -172,13 +182,14 @@ var ZotBatchPreflightUI = (function () {
       shell.appendChild(textElement(doc, "p", "点击“扫描当前文库”生成预检报告。"));
       shell.appendChild(makeButton(doc, "扫描当前文库", "scan"));
     } else {
-      const summary = textElement(doc, "div", `文献 ${model.scanned} 条 · 精确重复 ${model.exactGroups.length} 组 · 同标题年份待复核 ${model.reviewGroups.length} 组 · 缺 PDF ${model.missingPdf.A.length + model.missingPdf.B.length + model.missingPdf.C.length} 条`, "zbp-summary");
+      const summary = textElement(doc, "div", `文献 ${model.scanned} 条 · 精确重复 ${model.exactGroups.length} 组 · 同标题年份待复核 ${model.reviewGroups.length} 组 · 无年份同标题 ${model.noYearGroups.length} 组 · 缺 PDF ${model.missingPdf.A.length + model.missingPdf.B.length + model.missingPdf.C.length} 条`, "zbp-summary");
       shell.appendChild(summary);
-      const pinned = model.exactGroups.filter((group) => group.pinned).concat(model.reviewGroups.filter((group) => group.pinned));
+      for (const warning of model.warnings || []) shell.appendChild(textElement(doc, "p", warning, "zbp-warning"));
+      const pinned = model.exactGroups.filter((group) => group.pinned).concat(model.reviewGroups.filter((group) => group.pinned), model.noYearGroups.filter((group) => group.pinned));
       if (pinned.length) {
         shell.appendChild(textElement(doc, "h2", `含手写笔记 · ${pinned.length} 组优先复核`));
         const list = textElement(doc, "div", undefined, "zbp-list");
-        for (const group of pinned) renderGroup(doc, list, group, model.reviewGroups.includes(group));
+        for (const group of pinned) renderGroup(doc, list, group, model.reviewGroups.includes(group) || model.noYearGroups.includes(group));
         shell.appendChild(list);
       }
       shell.appendChild(textElement(doc, "h2", "DOI / arXiv 精确重复"));
@@ -189,6 +200,10 @@ var ZotBatchPreflightUI = (function () {
       const review = textElement(doc, "div", undefined, "zbp-list");
       for (const group of model.reviewGroups) if (!group.pinned) renderGroup(doc, review, group, true);
       shell.appendChild(review);
+      shell.appendChild(textElement(doc, "h2", "无年份同标题 · 需人工复核"));
+      const noYear = textElement(doc, "div", undefined, "zbp-list");
+      for (const group of model.noYearGroups) if (!group.pinned) renderGroup(doc, noYear, group, true);
+      shell.appendChild(noYear);
       shell.appendChild(textElement(doc, "h2", "缺 PDF"));
       renderMissingBucket(doc, shell, "A", model.missingPdf.A, false);
       renderMissingBucket(doc, shell, "B", model.missingPdf.B, false);
@@ -248,6 +263,17 @@ var ZotBatchPreflightUI = (function () {
     const button = event.target.closest && event.target.closest("[data-action]");
     if (!button || !panel.contains(button)) return;
     if (button.dataset.action === "close") panel.hidden = true;
+    if (button.dataset.action === "promote-pdf" && model) {
+      const promoted = ZotBatchPreflightCore.promoteToCandidate(model, button.dataset.key);
+      if (promoted) {
+        const row = button.closest(".zbp-pdf-row");
+        const checkbox = row && row.querySelector('input[type="checkbox"]');
+        if (checkbox) checkbox.checked = true;
+        button.textContent = "已改为候选";
+        button.disabled = true;
+      }
+      return;
+    }
     if (button.dataset.action === "scan") scan().catch((err) => {
       panel.textContent = "";
       panel.appendChild(textElement(mainWindow.document, "p", `扫描失败：${err.message || err}`));
@@ -272,7 +298,7 @@ var ZotBatchPreflightUI = (function () {
     const control = event.target;
     const role = control.dataset && control.dataset.role;
     if (role === "group-select") {
-      const group = [...model.exactGroups, ...model.reviewGroups].find((entry) => entry.groupId === control.dataset.groupId);
+      const group = [...model.exactGroups, ...model.reviewGroups, ...model.noYearGroups].find((entry) => entry.groupId === control.dataset.groupId);
       if (group) group.selected = control.checked;
     } else if (role === "pdf-select") {
       for (const bucket of Object.values(model.missingPdf)) {
@@ -282,8 +308,10 @@ var ZotBatchPreflightUI = (function () {
     } else if (role === "keeper") {
       const group = model.exactGroups.find((entry) => entry.groupId === control.dataset.groupId);
       const reviewGroup = model.reviewGroups.find((entry) => entry.groupId === control.dataset.groupId);
+      const noYearGroup = model.noYearGroups.find((entry) => entry.groupId === control.dataset.groupId);
       if (group) group.keeperKey = control.value;
       if (reviewGroup) reviewGroup.keeperKey = control.value;
+      if (noYearGroup) noYearGroup.keeperKey = control.value;
       const card = control.closest(".zbp-card");
       if (card) {
         for (const row of card.querySelectorAll(".zbp-members li")) {

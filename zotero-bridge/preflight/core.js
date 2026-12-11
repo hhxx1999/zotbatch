@@ -129,6 +129,32 @@ var ZotBatchPreflightCore = (function () {
         selected: false,
       });
     }
+    const noYearTitleIndex = new Map();
+    for (const item of items) {
+      if (exactKeys.has(item.key) || item.year || isGarbageTitle(item.title, item.authorCount > 0)) continue;
+      const titleKey = normalizeTitle(item.title);
+      if (titleKey.length < 20) continue;
+      if (!noYearTitleIndex.has(titleKey)) noYearTitleIndex.set(titleKey, []);
+      noYearTitleIndex.get(titleKey).push(item);
+    }
+    const noYearGroups = [];
+    for (const [title, members] of noYearTitleIndex) {
+      if (members.length < 2) continue;
+      members.sort(compareKeepScore);
+      const groupId = "no-year-" + members.map((item) => item.key).sort().join("-");
+      noYearGroups.push({
+        groupId,
+        matchType: "同标题 + 至少一条年份缺失",
+        title: members[0].title,
+        year: "",
+        keeperKey: members[0].key,
+        members,
+        losers: members.filter((item) => item.key !== members[0].key),
+        noteCount: members.reduce((sum, item) => sum + item.userNoteCount, 0),
+        pinned: members.some((item) => item.userNoteCount > 0),
+        selected: false,
+      });
+    }
     const missingPdf = { A: [], B: [], C: [] };
     for (const item of items) {
       if (item.pdfCount > 0) continue;
@@ -141,7 +167,18 @@ var ZotBatchPreflightCore = (function () {
     }
     exactGroups.sort((a, b) => a.groupId.localeCompare(b.groupId));
     reviewGroups.sort((a, b) => a.groupId.localeCompare(b.groupId));
-    return { scanned: items.length, exactGroups, reviewGroups, missingPdf };
+    noYearGroups.sort((a, b) => a.groupId.localeCompare(b.groupId));
+    const warnings = noYearGroups.length > 500
+      ? [`无年份同标题复核组共 ${noYearGroups.length} 组，数量较多；列表未截断，请分批人工复核。`]
+      : [];
+    return { scanned: items.length, exactGroups, reviewGroups, noYearGroups, missingPdf, warnings };
+  }
+
+  function promoteToCandidate(result, itemKey) {
+    const item = result && result.missingPdf && result.missingPdf.C.find((entry) => entry.key === itemKey);
+    if (!item) return false;
+    item.selected = true;
+    return true;
   }
 
   function dataProvider(row, field) {
@@ -149,17 +186,19 @@ var ZotBatchPreflightCore = (function () {
   }
 
   function toMarkdown(result) {
-    const lines = ["# ZotBatch 只读预检报告", "", `扫描文献条目：${result.scanned}`, `精确重复组：${result.exactGroups.length}`, `同标题年份待人工复核：${result.reviewGroups.length}`, ""];
-    const addGroups = (heading, groups) => {
+    const lines = ["# ZotBatch 只读预检报告", "", `扫描文献条目：${result.scanned}`, `精确重复组：${result.exactGroups.length}`, `同标题年份待人工复核：${result.reviewGroups.length}`, `无年份同标题待人工复核：${result.noYearGroups.length}`, ""];
+    for (const warning of result.warnings || []) lines.push(`> 警告：${warning}`, "");
+    const addGroups = (heading, groups, defaultMatch) => {
       lines.push(`## ${heading}`, "");
       for (const group of groups) {
-        lines.push(`### ${group.groupId}${group.pinned ? " · 含手写笔记" : ""}`, `- 匹配依据：${group.matchBasis ? group.matchBasis.map((basis) => `${basis.type}=${basis.value}`).join("; ") : "同标题 + 四位年份"}`, `- 年份：${group.year || "未识别"}`, `- 保留项：${group.keeperKey}`, `- 已勾选：${group.selected ? "是" : "否"}`);
+        lines.push(`### ${group.groupId}${group.pinned ? " · 含手写笔记" : ""}`, `- 匹配依据：${group.matchBasis ? group.matchBasis.map((basis) => `${basis.type}=${basis.value}`).join("; ") : group.matchType || defaultMatch}`, `- 年份：${group.year || "未识别"}`, `- 保留项：${group.keeperKey}`, `- 已勾选：${group.selected ? "是" : "否"}`);
         for (const member of group.members) lines.push(`- ${member.key === group.keeperKey ? "保留" : "并入"}：${member.key}｜${member.title}｜${member.year || "年份未识别"}｜PDF ${member.pdfCount}｜笔记 ${member.userNoteCount}`);
         lines.push("");
       }
     };
-    addGroups("精确标识重复", result.exactGroups);
-    addGroups("同标题年份（仅供人工复核）", result.reviewGroups);
+    addGroups("精确标识重复", result.exactGroups, "精确标识");
+    addGroups("同标题年份（仅供人工复核）", result.reviewGroups, "同标题 + 四位年份");
+    addGroups("无年份同标题（仅供人工复核）", result.noYearGroups, "同标题 + 至少一条年份缺失");
     lines.push("## 缺 PDF 清单", "");
     for (const bucket of ["A", "B", "C"]) {
       lines.push(`### ${bucket} 桶（${result.missingPdf[bucket].length}）`, "");
@@ -170,5 +209,5 @@ var ZotBatchPreflightCore = (function () {
     return lines.join("\n");
   }
 
-  return { extractYear, normalizeDoi, normalizeArxiv, normalizeTitle, isGarbageTitle, buildPreflight, dataProvider, toMarkdown };
+  return { extractYear, normalizeDoi, normalizeArxiv, normalizeTitle, isGarbageTitle, buildPreflight, promoteToCandidate, dataProvider, toMarkdown };
 })();
