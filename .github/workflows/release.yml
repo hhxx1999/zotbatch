@@ -21,6 +21,27 @@ jobs:
         with:
           python-version: "3.12"
 
+      # 发版门禁（2026-12-13 圆桌 D4 宿主拍板）。
+      # 为什么要有：tag push 只触发本 workflow，ci.yml 的 `on.push.branches: [main]` 收不到 tag，
+      # 所以打 tag 可以绕过 CI 直接发版。实证：v0.2.0 就是在「Release 流水线绿、main 的 mypy 红」
+      # 的状态下发出去的。这里在打包前重跑该仓自己的三条测试——不跑过不打包。
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: 发版门禁：装锁定依赖
+        run: uv sync --frozen --extra dev
+
+      - name: 发版门禁：lint
+        run: uv run --no-sync ruff check src tests scripts
+
+      - name: 发版门禁：类型
+        run: uv run --no-sync mypy src
+
+      - name: 发版门禁：测试
+        run: uv run --no-sync pytest -q
+
       - name: Build the XPI
         run: python scripts/build_xpi.py
 
