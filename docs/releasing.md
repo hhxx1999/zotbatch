@@ -5,14 +5,19 @@
 | File | Field |
 | :--- | :--- |
 | `pyproject.toml` | `project.version` |
-| `src/zotbatch/__init__.py` | `__version__` |
+| `src/zotbatch/__init__.py` | `__version__` (importlib fallback) |
 | `zotero-bridge/manifest.json` | `version` |
-| `zotero-bridge/bridge-server.js` | `PLUGIN_VERSION` |
+
+`zotero-bridge/manifest.json` is the XPI version source. `bootstrap.js` receives
+`version` from Zotero and passes it to `ZotBatchBridge.start({ version })`
+(`setVersion()` in `bridge-server.js`); there is no separate `PLUGIN_VERSION` constant.
 
 ## 2. Move the changelog
 
 Promote `CHANGELOG.md` "Unreleased" items into a dated section. The release workflow uses
-`--generate-notes`, so the changelog is for humans, not for automation.
+`--generate-notes`, so the changelog is for humans, not for automation. The generated
+release body only lists merged PR titles — edit the release body afterwards when the
+release needs a real explanation (install / upgrade / verification).
 
 ## 3. Verify locally before tagging
 
