@@ -4,6 +4,13 @@ All notable changes to `zotbatch` will be documented in this file.
 
 > **Independent versioning policy**: Python package (`pyproject.toml` / `zotbatch.__version__`) and the AGPL-3.0-or-later Zotero Bridge XPI (`zotero-bridge/manifest.json`) evolve independently when an iteration introduces no XPI changes.
 
+## [0.2.2] - 2026-12-14
+
+### Fixed (tag/version mismatch)
+- **`v0.2.1` 标签名不副实**：那个标签打在提交 `a98ebff` 上，而该提交的 `pyproject.toml`、`zotero-bridge/manifest.json`、`zotero-bridge/updates.json` 全都声明 `0.2.0`，CHANGELOG 也没有 `0.2.1` 条目——等于「标签说 0.2.1、内容说 0.2.0」。
+- 本版把 Python 包与 Bridge XPI 一并升到 **`0.2.2`**（`pyproject.toml` / `__init__` 回退值 / `manifest.json` / `updates.json` / 合同测试同批对齐），CHANGELOG 补上本条目。
+- **`v0.2.1` 标签与其 Release 保持原样，不改历史**；`0.2.1` 那次桥接修复（`update_link` 指向 `releases/latest/download`）已在 `main` 上，随本版 `v0.2.2` 一起发布。
+
 ## [0.2.0] - 2026-12-11
 
 ### Added (Zero-plugin PDF auto-recognition; Bridge XPI unchanged, remains 0.1.4)

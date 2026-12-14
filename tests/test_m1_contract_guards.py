@@ -19,12 +19,12 @@ def test_g6_version_consistency_and_independent_xpi_version() -> None:
     m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_text, re.MULTILINE)
     assert m is not None
     py_ver = m.group(1)
-    assert py_ver == "0.2.0"
+    assert py_ver == "0.2.2"
     assert __version__ == py_ver
 
     manifest = json.loads((REPO_ROOT / "zotero-bridge" / "manifest.json").read_text(encoding="utf-8"))
-    # 2026-12-12: XPI version aligned with the v0.2.1 release (0.2.0); keep in sync with manifest.json
-    assert manifest["version"] == "0.2.0"
+    # 2026-12-14: package and XPI share 0.2.2 after fixing the v0.2.1 tag/version mismatch; keep in sync with manifest.json
+    assert manifest["version"] == "0.2.2"
 
 
 def test_g6_skill_md_within_byte_budget() -> None:
