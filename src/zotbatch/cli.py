@@ -12,6 +12,8 @@ import argparse
 import contextlib
 import json
 import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,7 @@ from zotbatch.discovery import (
     resolve_literature_inputs,
     search_literature,
 )
+from zotbatch.echemdb import convert as convert_echemdb
 from zotbatch.importers.bibtex import BibtexImporter
 from zotbatch.importers.bridge import BridgeImporter
 from zotbatch.importers.connector import ConnectorImporter
@@ -42,6 +45,7 @@ from zotbatch.organizer import (
 )
 from zotbatch.planner import build_import_plan
 from zotbatch.providers import MetadataResolver, ResolverConfig
+from zotbatch.providers_cn import parse_cnki_text, parse_ris, parse_wanfang_text
 from zotbatch.reporter import (
     render_plan_markdown,
     render_report_csv,
@@ -49,6 +53,7 @@ from zotbatch.reporter import (
     write_json,
 )
 from zotbatch.scanner import scan_directory
+from zotbatch.watch import poll_once
 from zotbatch.zotero_local import (
     ZoteroLocalAPIError,
     ZoteroLocalClient,
@@ -208,6 +213,13 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return 2 if (summary["failed"] > 0 or summary["needs_review"] > 0) else 0
 
 
+def _cmd_web(args: argparse.Namespace) -> int:
+    from zotbatch.web import serve
+
+    serve(Path(args.plan), host=args.host, port=args.port)
+    return 0
+
+
 def _make_importer(args: argparse.Namespace, fallback_dir: Path) -> Any:
     if getattr(args, "recognize", False) and args.backend != "connector":
         raise ValueError("--recognize requires --backend connector")
@@ -326,6 +338,30 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 2 if (s["failed"] > 0 or s["needs_review"] > 0) else 0
 
 
+def _cmd_watch(args: argparse.Namespace) -> int:
+    folder = Path(args.dir).resolve()
+    state = Path(args.state).resolve() if args.state else folder / ".zotbatch-watch.jsonl"
+    if args.interval <= 0:
+        raise ValueError("--interval must be greater than zero")
+
+    def run_pdf(pdf: Path) -> int:
+        with tempfile.TemporaryDirectory(prefix="zotbatch-watch-") as work_dir:
+            run_args = build_parser().parse_args([
+                "run", str(pdf), "--execute", "--offline", "--no-zotero-check",
+                "--work-dir", work_dir,
+            ])
+            run_args.llm = False  # Offline must also override environment-enabled LLM fallback.
+            return _cmd_run(run_args)
+
+    while True:
+        result = poll_once(folder, state, execute=args.execute, run_pdf=run_pdf)
+        if args.once or result:
+            return result
+        try:
+            time.sleep(args.interval)
+        except KeyboardInterrupt:
+            return 0
+
 def _cmd_report(args: argparse.Namespace) -> int:
     data = json.loads(Path(args.report_json).read_text(encoding="utf-8"))
     report = ImportRunReport.from_dict(data)
@@ -432,6 +468,31 @@ def _cmd_search(args: argparse.Namespace) -> int:
             f"{c.metadata.title} (DOI={c.metadata.doi or '-'}, arXiv={c.metadata.arxiv_id or '-'}){dup_flag}"
         )
     _emit(payload, as_json=args.json, text_fallback="\n".join(lines))
+    return 0
+
+
+def _cmd_cn_import(args: argparse.Namespace) -> int:
+    input_path = Path(args.file)
+    output_path = Path(args.out)
+    if input_path.resolve() == output_path.resolve():
+        raise ValueError("--out must differ from --file")
+    text = input_path.read_text(encoding="utf-8-sig")
+    suffix = input_path.suffix.lower()
+    if suffix == ".ris":
+        candidates = parse_ris(text, source=args.source)
+    elif suffix == ".txt":
+        parser = parse_cnki_text if args.source == "cnki" else parse_wanfang_text
+        candidates = parser(text)
+    else:
+        raise ValueError("--file must end in .ris or .txt")
+    if not candidates:
+        raise ValueError("No supported bibliography entries found in input file")
+    payload = {
+        "candidates": [candidate.to_dict() for candidate in candidates],
+        "source": args.source,
+        "needs_pdf": True,
+    }
+    write_json(output_path, payload)
     return 0
 
 
@@ -555,6 +616,17 @@ def _cmd_kb_validate(args: argparse.Namespace) -> int:
     return 0 if res["ok"] else 2
 
 
+def _cmd_echemdb(args: argparse.Namespace) -> int:
+    if args.echemdb_cmd == "convert":
+        paths = convert_echemdb(Path(args.yaml), Path(args.csv), Path(args.out))
+    else:
+        paths = convert_echemdb(
+            Path(args.a_yaml), Path(args.a_csv), Path(args.out),
+            b_yaml_path=Path(args.b_yaml), b_csv_path=Path(args.b_csv),
+        )
+    print("\n".join(str(path) for path in paths))
+    return 0
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="zotbatch",
@@ -563,6 +635,26 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    # Offline parsing of user-exported CNKI/Wanfang bibliography files.
+    p_cn = sub.add_parser("cn", help="Parse local CNKI/Wanfang bibliography exports")
+    cn_sub = p_cn.add_subparsers(dest="cn_cmd", required=True)
+    p_cn_import = cn_sub.add_parser("import", help="Write candidates JSON without Zotero import")
+    p_cn_import.add_argument("--source", choices=["cnki", "wanfang"], required=True)
+    p_cn_import.add_argument("--file", required=True, help="Local .ris or .txt export")
+    p_cn_import.add_argument("--out", required=True, help="Output candidates JSON path")
+    p_cn_import.set_defaults(func=_cmd_cn_import)
+
+    # echemDB source data -> electrochem-verify LSV inputs
+    p_echemdb = sub.add_parser("echemdb", help="Convert echemDB CSV/YAML entries")
+    echemdb_sub = p_echemdb.add_subparsers(dest="echemdb_cmd", required=True)
+    p_echemdb_convert = echemdb_sub.add_parser("convert", help="Convert one entry to A.csv")
+    for flag in ("yaml", "csv", "out"):
+        p_echemdb_convert.add_argument(f"--{flag}", required=True)
+    p_echemdb_convert.set_defaults(func=_cmd_echemdb)
+    p_echemdb_pair = echemdb_sub.add_parser("pair", help="Convert two entries to A.csv and B.csv")
+    for flag in ("a-yaml", "a-csv", "b-yaml", "b-csv", "out"):
+        p_echemdb_pair.add_argument(f"--{flag}", required=True)
+    p_echemdb_pair.set_defaults(func=_cmd_echemdb)
     # status
     p_status = sub.add_parser("status", help="Check Zotero Local API, Connector, and Bridge health")
     p_status.add_argument("--zotero-url", default=None)
@@ -584,6 +676,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--json", action="store_true", help="Emit JSON to stdout")
     p_scan.set_defaults(func=_cmd_scan)
 
+    # watch
+    p_watch = sub.add_parser("watch", help="Poll a folder for new PDFs (queue only by default)")
+    p_watch.add_argument("--dir", required=True, help="Folder to watch recursively")
+    p_watch.add_argument("--interval", type=float, default=5.0, help="Poll interval in seconds")
+    p_watch.add_argument("--state", default=None, help="JSONL state path")
+    p_watch.add_argument("--once", action="store_true", help="Run one poll and exit")
+    p_watch.add_argument("--execute", action="store_true", help="Run queued PDFs through the offline run pipeline")
+    p_watch.set_defaults(func=_cmd_watch)
     # resolve
     p_res = sub.add_parser("resolve", help="Resolve bibliographic metadata from scan.json")
     p_res.add_argument("scan_json", help="Input JSON from `zotbatch scan`")
@@ -610,6 +710,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.set_defaults(func=_cmd_plan)
 
     # import
+    p_web = sub.add_parser("web", help="Review an ImportPlan in a local browser")
+    p_web.add_argument("--plan", required=True, help="Input JSON from zotbatch plan")
+    p_web.add_argument("--host", default="127.0.0.1", help="Loopback only: 127.0.0.1")
+    p_web.add_argument("--port", type=int, default=0, help="Local port (0 chooses a free port)")
+    p_web.set_defaults(func=_cmd_web)
+
     p_imp = sub.add_parser("import", help="Execute an ImportPlan JSON against Zotero")
     p_imp.add_argument("plan_json", help="Input plan JSON from `zotbatch plan`")
     p_imp.add_argument("--backend", choices=["bridge", "connector", "bibtex"], default="bridge")

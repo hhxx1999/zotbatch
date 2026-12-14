@@ -93,6 +93,28 @@ zotbatch run ./papers \
   --root-collection "Literature/2026"
 ```
 
+### Watch a local PDF folder
+
+`zotbatch watch` polls a folder recursively. It records each new PDF as `queued`
+in an append-only JSONL state file (default: `<folder>/.zotbatch-watch.jsonl`).
+The record contains absolute `path`, `sha256`, byte `size`, `mtime`, and
+`status` (`queued`, `processed`, or `skipped`). A second path with identical
+SHA-256 is recorded as `skipped`; polling the same path and content again adds
+no row. Changed content at the same path is queued as new content.
+
+```bash
+zotbatch watch --dir ./papers --once
+zotbatch watch --dir ./papers --interval 5 --state ./watch-state.jsonl
+zotbatch watch --dir ./papers --once --execute
+```
+
+Without `--execute`, watch only hashes local PDFs and queues them; it makes no
+network calls or PDF downloads. With `--execute`, each queued PDF is passed to
+the existing `run` pipeline with `--offline --no-zotero-check --execute`. The
+default bridge backend may contact a locally running Zotero Bridge to import.
+A PDF becomes `processed` only when `run` returns success; failures stay queued
+for a later poll. Run artifacts use a system temporary directory and are
+removed after each attempt. `--once` makes one poll and exits.
 ### 4. Execute Batch Import
 
 ```bash
@@ -150,6 +172,21 @@ zotbatch rollback <batch_id>
 
 ---
 
+## CNKI / Wanfang local bibliography exports
+
+Parse bibliography files you exported yourself. The command reads only local `.ris` or `.txt` files and writes candidate metadata to JSON; it does not contact CNKI, Wanfang, Zotero, or any PDF service, and it does not import items into Zotero.
+
+```bash
+zotbatch cn import --source cnki --file ./references.ris --out ./cn-candidates.json
+zotbatch cn import --source wanfang --file ./references.txt --out ./wanfang-candidates.json
+```
+
+RIS supports `TY/TI/AU/PY/JO/DO/AB/ER` (including repeated `AU` lines); it also keeps `VL/IS/SP/EP` when present. Text parsing supports numbered journal references such as `[1] 张三, 李四. 标题[J]. 期刊, 2024, 12(3): 45-56.` and an optional DOI. Other citation styles are skipped; an empty or unsupported export fails with exit code 1 and writes no output.
+
+The output has `candidates`, `source`, and `needs_pdf: true`. Each candidate has `oa_status: "closed_or_unknown"`, `metadata.source` set to `cnki` or `wanfang`, and the `zotbatch:needs-pdf` tag. This status does not claim a PDF is unavailable; it records that the local export supplies no verified PDF.
+
+---
+
 ## Step-by-Step Pipeline (For Scripts & Agents)
 
 ```bash
@@ -162,6 +199,24 @@ zotbatch report report.json --format csv -o report.csv
 
 ---
 
+## Local plan review page
+
+After `zotbatch plan` writes `plan.json`, inspect and revise its collection paths and skip choices locally:
+
+```bash
+zotbatch web --plan plan.json --host 127.0.0.1 --port 0
+```
+
+Open the printed URL, review the table, and select **Export**. This writes `plan.reviewed.json` beside the source plan. The source `plan.json` is unchanged. An existing reviewed file is never overwritten; exporting again returns HTTP 409. The page runs only on `127.0.0.1` and does not import anything into Zotero.
+
+```bash
+zotbatch import plan.reviewed.json --backend bridge --dry-run
+# After checking the dry-run report, run the same command without --dry-run to import.
+```
+
+The page keeps duplicate decisions in the source plan. It can mark additional rows as skipped but cannot turn a duplicate or failed row into a new import.
+
+---
 ## Opt-in LLM & OCR Fallbacks (No-DOI / Chinese / Scanned PDFs)
 
 Copy `.env.example` and configure only what you need (zero secrets are ever hardcoded):
@@ -179,6 +234,25 @@ zotbatch run ./chinese-and-scanned-papers --llm --json
 
 ---
 
+## echemDB CSV + YAML to LSV diagnosis inputs
+
+Install the CLI with its declared dependencies, then convert one echemDB source entry:
+
+~~~bash
+zotbatch echemdb convert --yaml entry.yaml --csv entry.csv --out ./diagnose-input
+~~~
+
+This creates `A.csv`, `meta.json` and `manifest.json`. For two entries:
+
+~~~bash
+zotbatch echemdb pair --a-yaml a.yaml --a-csv a.csv --b-yaml b.yaml --b-csv b.csv --out ./diagnose-pair
+~~~
+
+The pair command also creates `B.csv`. Both commands refuse to replace existing output files. The manifest records the source citation, echemDB schema version, UTC generation time, CC-BY-4.0 license and SHA-256 hashes of each input. The converter reads column names and units from YAML, preferring the mapped current density `j`; it divides mapped current `I` by the recorded geometric area only when `j` is absent.
+
+Unknown experimental conditions remain `null` in `meta.json`. The LSV diagnoser can read the generated files, but may block a comparison until required conditions such as scan direction, cycle index and IR correction are supplied from evidence.
+
+---
 ## MCP & AI Agent Integration
 
 Add to your MCP client config (Claude Desktop, Cursor, WorkBuddy, Antigravity, etc.):

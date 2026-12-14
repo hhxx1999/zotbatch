@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ZotBatch · 审阅导入计划</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>审阅导入计划</h1>
+        <p>核对目标集合和跳过项，再导出供 <code>zotbatch import</code> 使用的计划。</p>
+      </div>
+      <button id="export" type="button" disabled>导出 plan.reviewed.json</button>
+    </header>
+    <p id="status" role="status">正在读取计划…</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>标题</th><th>年份</th><th>DOI</th><th>目标集合</th><th>是否跳过</th></tr></thead>
+        <tbody id="items"></tbody>
+      </table>
+    </div>
+  </main>
+</body>
+</html>

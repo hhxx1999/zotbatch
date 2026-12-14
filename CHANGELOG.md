@@ -4,6 +4,21 @@ All notable changes to `zotbatch` will be documented in this file.
 
 > **Independent versioning policy**: Python package (`pyproject.toml` / `zotbatch.__version__`) and the AGPL-3.0-or-later Zotero Bridge XPI (`zotero-bridge/manifest.json`) evolve independently when an iteration introduces no XPI changes.
 
+## [0.3.0] - 2026-12-14
+
+### Added (M2 batch: bridge write endpoints, local Web review page, folder watch, CNKI/Wanfang metadata import, echemDB connector)
+- **Bridge write endpoints** (`zotero-bridge/bridge-server.js`): `POST /v1/items/create`, `POST /v1/organize/apply`, `POST /v1/organize/undo`; Bearer-token authenticated; `apply` refuses removals unless `allowMove: true`; `undo` compares against the recorded snapshot and reports conflicts; items are created through the official Zotero JS API (never writing `zotero.sqlite`). Node bridge tests extended to 16 cases.
+- **Local Web review page** (`zotbatch web --plan plan.json --host 127.0.0.1 --port 0`): stdlib-only table to adjust collection paths / skip rows and export `plan.reviewed.json`; source plan untouched; POST requires same-origin `Origin` header and rejects invalid JSON with 400.
+- **Watch folder** (`zotbatch watch --dir ... --once|--interval N`): polls local PDFs, records queued rows in an append-only JSONL state file (path/sha256/size/mtime/status), dedups identical content, ignores non-PDF; `--execute` passes queued files to the existing `run` pipeline.
+- **CNKI / Wanfang local bibliography import** (`zotbatch cn import --source cnki|wanfang --file ...`): parses locally exported `.ris` / numbered `[J]` text into candidates with `needs_pdf: true`; never contacts CNKI/Wanfang.
+- **echemDB connector** (`zotbatch echemdb convert|pair`): converts echemDB CSV+YAML entries into `A.csv`/`meta.json`/`manifest.json` (and `B.csv` for pairs) for `electrochem-verify` LSV diagnosis; refuses to overwrite existing output.
+- New dependency: `pyyaml>=6` (used by the echemDB metadata parser); Web assets are shipped as package data.
+- **Version alignment**: Python package and Bridge XPI both go to 0.3.0; contract guard updated.
+
+### Notes
+- The Bridge write endpoints were verified with the repository's fake-Zotero harness; real-Zotero 7/8 button-level verification is still recommended before relying on them for production imports.
+- `v0.2.2` tag and Release stay as-is.
+
 ## [0.2.2] - 2026-12-14
 
 ### Fixed (tag/version mismatch)

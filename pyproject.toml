@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zotbatch"
-version = "0.2.2"
+version = "0.3.0"
 description = "Agent-first batch PDF importer for Zotero 7/8+ with multi-source metadata resolution, nested collection mapping, Stored/Linked support, and MCP integration."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -38,7 +38,8 @@ classifiers = [
   "Topic :: Utilities"
 ]
 dependencies = [
-  "pypdf>=4.0.0,<8"
+  "pypdf>=4.0.0,<8",
+  "pyyaml>=6"
 ]
 
 [project.optional-dependencies]
@@ -65,6 +66,10 @@ package-dir = { "" = "src" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# 2026-12-14: web review page assets live beside the Python modules; ship them in the wheel too
+[tool.setuptools.package-data]
+zotbatch = ["web/*"]
 
 [tool.ruff]
 line-length = 100

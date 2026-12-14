@@ -21,6 +21,7 @@ var ZotBatchBridge = (function () {
   let activePort = DEFAULT_PORT;
   // key -> { itemKey, attachmentKey, collectionKey, createdAt }
   const idempotency = new Map();
+  const snapshots = new Map();
 
   function generateToken() {
     const bytes = new Uint8Array(32);
@@ -170,6 +171,115 @@ var ZotBatchBridge = (function () {
       parentID = found.id;
     }
     return current;
+  }
+
+  async function ensureNeedsPdfCollection() {
+    return ensureCollectionPath(["Needs PDF"]);
+  }
+
+  function collectionKeys(item) {
+    return item.getCollections().map((id) => Zotero.Collections.get(id).key).sort();
+  }
+
+  function validPath(path) {
+    return Array.isArray(path) && path.length > 0 &&
+      path.every((name) => typeof name === "string" && name.trim());
+  }
+
+  async function handleCreateItem(body) {
+    if (!body.item || typeof body.item !== "object" || Array.isArray(body.item) ||
+        (body.collectionPath !== undefined && !validPath(body.collectionPath))) {
+      return { status: 400, json: { error: "item and a valid collectionPath are required" } };
+    }
+    const key = String(body.idempotencyKey || "").trim();
+    const replayed = key ? replayRecord("create:" + key) : null;
+    if (replayed) return { status: 200, json: { ok: true, duplicate: true,
+      itemKey: replayed.itemKey, collectionKey: replayed.collectionKey || null,
+      needsPdfCollectionKey: replayed.needsPdfCollectionKey || null } };
+    const data = body.item;
+    const item = new Zotero.Item(data.itemType || "journalArticle");
+    item.libraryID = Zotero.Libraries.userLibraryID;
+    const collection = body.collectionPath ? await ensureCollectionPath(body.collectionPath) : null;
+    const needsPdf = body.needsPdf === true ? await ensureNeedsPdfCollection() : null;
+    const skip = new Set(["itemType", "creators", "tags", "collections", "id", "attachments"]);
+    for (const [field, value] of Object.entries(data)) {
+      if (skip.has(field) || value === null || value === undefined || value === "") continue;
+      try { item.setField(field, String(value)); } catch (_err) { /* unsupported field */ }
+    }
+    if (Array.isArray(data.creators) && data.creators.length) item.setCreators(data.creators);
+    for (const tag of Array.isArray(data.tags) ? data.tags : []) {
+      const name = typeof tag === "string" ? tag : String(tag.tag || "");
+      if (name) item.addTag(name);
+    }
+    if (body.batchTag) item.addTag(String(body.batchTag));
+    if (needsPdf) item.addTag("zotbatch:needs-pdf");
+    if (collection) item.addToCollection(collection.id);
+    if (needsPdf && (!collection || needsPdf.id !== collection.id)) item.addToCollection(needsPdf.id);
+    await item.saveTx();
+    const record = { itemKey: item.key, collectionKey: collection ? collection.key : null,
+      needsPdfCollectionKey: needsPdf ? needsPdf.key : null, createdAt: new Date().toISOString() };
+    rememberIdempotency(key ? "create:" + key : "", record);
+    return { status: 201, json: { ok: true, duplicate: false,
+      itemKey: record.itemKey, collectionKey: record.collectionKey,
+      needsPdfCollectionKey: record.needsPdfCollectionKey } };
+  }
+
+  async function handleOrganizeApply(body) {
+    if (!Array.isArray(body.operations) || !body.operations.length || body.operations.some((op) =>
+      !op || typeof op.itemKey !== "string" || !op.itemKey.trim() ||
+      !Array.isArray(op.addCollections || []) || !Array.isArray(op.removeCollections || []) ||
+      !(op.addCollections || []).every(validPath) || !(op.removeCollections || []).every(validPath))) {
+      return { status: 400, json: { error: "valid operations are required" } };
+    }
+    if (body.allowMove !== true && body.operations.some((op) => (op.removeCollections || []).length)) {
+      return { status: 400, json: { error: "allowMove=true is required to remove collections" } };
+    }
+    const libraryID = Zotero.Libraries.userLibraryID;
+    const items = body.operations.map((op) => Zotero.Items.getByLibraryAndKey(libraryID, op.itemKey));
+    if (items.some((item) => !item || item.libraryID !== libraryID)) {
+      return { status: 404, json: { error: "itemKey not found in user library" } };
+    }
+    const entries = [];
+    const applied = [];
+    for (let i = 0; i < body.operations.length; i++) {
+      const op = body.operations[i], item = items[i], before = collectionKeys(items[i]);
+      const add = [], remove = [];
+      for (const path of op.addCollections || []) add.push((await ensureCollectionPath(path)).id);
+      for (const path of op.removeCollections || []) remove.push((await ensureCollectionPath(path)).id);
+      const next = new Set(item.getCollections());
+      for (const id of add) next.add(id);
+      for (const id of remove) next.delete(id);
+      item.setCollections(Array.from(next));
+      await item.saveTx();
+      const after = collectionKeys(item);
+      entries.push({ itemKey: op.itemKey, before, after });
+      applied.push({ itemKey: op.itemKey, added: after.filter((key) => !before.includes(key)),
+        removed: before.filter((key) => !after.includes(key)) });
+    }
+    const snapshotId = generateToken();
+    snapshots.set(snapshotId, entries);
+    return { status: 200, json: { ok: true, applied, snapshotId } };
+  }
+
+  async function handleOrganizeUndo(body) {
+    const entries = snapshots.get(body.snapshotId);
+    if (!entries) return { status: 404, json: { error: "snapshotId not found" } };
+    const restored = [], conflicts = [];
+    const libraryID = Zotero.Libraries.userLibraryID;
+    for (const entry of entries) {
+      const item = Zotero.Items.getByLibraryAndKey(libraryID, entry.itemKey);
+      if (!item || item.libraryID !== libraryID ||
+          (!body.force && JSON.stringify(collectionKeys(item)) !== JSON.stringify(entry.after))) {
+        conflicts.push(entry.itemKey);
+        continue;
+      }
+      const cols = entry.before.map((key) => Zotero.Collections.getByLibraryAndKey(libraryID, key));
+      if (cols.some((col) => !col)) { conflicts.push(entry.itemKey); continue; }
+      item.setCollections(cols.map((col) => col.id));
+      await item.saveTx();
+      restored.push(entry.itemKey);
+    }
+    return { status: 200, json: { ok: true, restored, conflicts } };
   }
 
   async function handleImportItem(body) {
@@ -365,6 +475,10 @@ var ZotBatchBridge = (function () {
       };
     }
 
+    if (method === "POST" && path === "/v1/items/create") return await handleCreateItem(parsedBody);
+    if (method === "POST" && path === "/v1/organize/apply") return await handleOrganizeApply(parsedBody);
+    if (method === "POST" && path === "/v1/organize/undo") return await handleOrganizeUndo(parsedBody);
+
     if (method === "POST" && path === "/v1/items/import") {
       return await handleImportItem(parsedBody);
     }
@@ -514,6 +628,9 @@ var ZotBatchBridge = (function () {
       checkAuth: verifyAuth,
       findHeaderEnd,
       handleImportItem,
+      handleCreateItem,
+      handleOrganizeApply,
+      handleOrganizeUndo,
       handleRollback,
       ensureCollectionPath,
       loadIdempotency,
