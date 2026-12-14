@@ -211,4 +211,13 @@ def test_b8_m1_contract_and_write_endpoints_remain_frozen():
     assert baseline_bridge.returncode == 0
     current_bridge = Path("zotero-bridge/bridge-server.js").read_text(encoding="utf-8")
     endpoint_pattern = re.compile(r'if \(method === "(GET|POST)" && path === "([^"]+)"\)')
-    assert endpoint_pattern.findall(current_bridge) == endpoint_pattern.findall(baseline_bridge.stdout)
+    current_endpoints = endpoint_pattern.findall(current_bridge)
+    baseline_endpoints = endpoint_pattern.findall(baseline_bridge.stdout)
+    # 2026-12-14: M1 endpoints stay frozen; M2 adds exactly the three write endpoints.
+    assert all(ep in current_endpoints for ep in baseline_endpoints)
+    added_endpoints = [ep for ep in current_endpoints if ep not in baseline_endpoints]
+    assert added_endpoints == [
+        ("POST", "/v1/items/create"),
+        ("POST", "/v1/organize/apply"),
+        ("POST", "/v1/organize/undo"),
+    ]

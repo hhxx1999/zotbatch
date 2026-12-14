@@ -64,10 +64,13 @@ function makeEnv() {
       this.tags.push(t);
     }
     addToCollection(id) {
-      this.collections.push(id);
+      if (!this.collections.includes(id)) this.collections.push(id);
     }
+    getCollections() { return this.collections.slice(); }
+    setCollections(ids) { this.collections = ids.slice(); }
+    removeFromCollection(id) { this.collections = this.collections.filter((x) => x !== id); }
     async saveTx() {
-      db.items.push(this);
+      if (!db.items.includes(this)) db.items.push(this);
       return this;
     }
   }
@@ -79,6 +82,8 @@ function makeEnv() {
     },
     Libraries: { userLibraryID: 1 },
     Collections: {
+      get: (id) => db.collections.find((c) => c.id === id) || null,
+      getByLibraryAndKey: (_lib, key) => db.collections.find((c) => c.key === key) || null,
       getByParent: (pid) => db.collections.filter((c) => c.parentID === pid),
       getByLibrary: () => db.collections.filter((c) => c.parentID === null),
     },
@@ -282,4 +287,109 @@ test("health version is injected from the plugin manifest version", async () => 
   const response = await bridge._internals.routeRequest("GET", "/health", {}, "");
   assert.equal(response.status, 200);
   assert.equal(response.json.version, version);
+});
+
+
+test("items/create saves metadata only with tags and collection", async () => {
+  const { bridge, db } = makeEnv();
+  const res = await bridge._internals.handleCreateItem({
+    item: { title: "Paper", tags: ["review"] }, batchTag: "zotbatch:batch-x",
+    collectionPath: ["Lab", "Reading"]
+  });
+  assert.equal(res.status, 201);
+  assert.equal(db.items.length, 1);
+  assert.deepEqual(db.items[0].tags, ["review", "zotbatch:batch-x"]);
+  assert.equal(db.items[0].fields.title, "Paper");
+  assert.equal(db.items[0].collections.length, 1);
+  assert.equal(db.attachmentCalls.length, 0);
+  assert.equal(res.json.collectionKey, db.collections.at(-1).key);
+});
+
+test("items/create replays idempotency key without another item", async () => {
+  const { bridge, db } = makeEnv();
+  const body = { item: { title: "Paper" }, idempotencyKey: "create-1" };
+  const first = await bridge._internals.handleCreateItem(body);
+  const second = await bridge._internals.handleCreateItem(body);
+  assert.equal(second.json.duplicate, true);
+  assert.equal(second.json.itemKey, first.json.itemKey);
+  assert.equal(db.items.length, 1);
+});
+
+test("items/create puts needsPdf item in root Needs PDF collection", async () => {
+  const { bridge, db } = makeEnv();
+  const res = await bridge._internals.handleCreateItem({
+    item: { title: "No PDF" }, needsPdf: true, collectionPath: ["Lab"]
+  });
+  const needs = db.collections.find((c) => c.name === "Needs PDF");
+  assert.equal(needs.parentID, null);
+  assert.equal(res.json.needsPdfCollectionKey, needs.key);
+  assert.ok(db.items[0].collections.includes(needs.id));
+  assert.ok(db.items[0].tags.includes("zotbatch:needs-pdf"));
+});
+
+test("organize/apply adds by default and rejects removal without allowMove", async () => {
+  const { bridge, db } = makeEnv();
+  const created = await bridge._internals.handleCreateItem({ item: { title: "Paper" },
+    collectionPath: ["Original"] });
+  const itemKey = created.json.itemKey;
+  const rejected = await bridge._internals.handleOrganizeApply({ operations: [{
+    itemKey, removeCollections: [["Original"]]
+  }] });
+  assert.equal(rejected.status, 400);
+  assert.equal(db.items[0].collections.length, 1);
+  const added = await bridge._internals.handleOrganizeApply({ operations: [{
+    itemKey, addCollections: [["New"]]
+  }] });
+  assert.equal(added.status, 200);
+  assert.equal(db.items[0].collections.length, 2);
+  assert.deepEqual(Array.from(added.json.applied[0].removed), []);
+});
+
+test("organize/undo restores before, skips conflict, then force restores", async () => {
+  const { bridge, db } = makeEnv();
+  const created = await bridge._internals.handleCreateItem({ item: { title: "Paper" },
+    collectionPath: ["Original"] });
+  const itemKey = created.json.itemKey;
+  const applied = await bridge._internals.handleOrganizeApply({ allowMove: true, operations: [{
+    itemKey, addCollections: [["New"]], removeCollections: [["Original"]]
+  }] });
+  assert.equal(applied.status, 200);
+  assert.equal(applied.json.applied[0].removed.length, 1);
+  const snapshotId = applied.json.snapshotId;
+  const undo = await bridge._internals.handleOrganizeUndo({ snapshotId });
+  assert.deepEqual(Array.from(undo.json.restored), [itemKey]);
+  assert.deepEqual(db.items[0].collections, [db.collections[0].id]);
+  const again = await bridge._internals.handleOrganizeApply({ operations: [{
+    itemKey, addCollections: [["New"]]
+  }] });
+  db.items[0].addToCollection((await bridge._internals.ensureCollectionPath(["Manual"])).id);
+  const conflict = await bridge._internals.handleOrganizeUndo({ snapshotId: again.json.snapshotId });
+  assert.deepEqual(Array.from(conflict.json.conflicts), [itemKey]);
+  assert.ok(db.items[0].collections.includes(db.collections.at(-1).id));
+  const forced = await bridge._internals.handleOrganizeUndo({
+    snapshotId: again.json.snapshotId, force: true
+  });
+  assert.deepEqual(Array.from(forced.json.restored), [itemKey]);
+  assert.deepEqual(db.items[0].collections, [db.collections[0].id]);
+  assert.equal((await bridge._internals.handleOrganizeUndo({ snapshotId: "missing" })).status, 404);
+});
+
+
+test("new endpoints are routed behind Bearer authentication", async () => {
+  const { bridge } = makeEnv();
+  bridge._internals.setToken("secret");
+  const unauthorized = await bridge._internals.routeRequest("POST", "/v1/items/create", {},
+    JSON.stringify({ item: { title: "Paper" } }));
+  assert.equal(unauthorized.status, 401);
+  const created = await bridge._internals.routeRequest("POST", "/v1/items/create",
+    { authorization: "Bearer secret" }, JSON.stringify({ item: { title: "Paper" } }));
+  assert.equal(created.status, 201);
+  const applied = await bridge._internals.routeRequest("POST", "/v1/organize/apply",
+    { authorization: "Bearer secret" }, JSON.stringify({ operations: [{
+      itemKey: created.json.itemKey, addCollections: [["Reading"]]
+    }] }));
+  assert.equal(applied.status, 200);
+  const undone = await bridge._internals.routeRequest("POST", "/v1/organize/undo",
+    { authorization: "Bearer secret" }, JSON.stringify({ snapshotId: applied.json.snapshotId }));
+  assert.deepEqual(Array.from(undone.json.restored), [created.json.itemKey]);
 });

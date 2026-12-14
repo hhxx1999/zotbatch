@@ -1,0 +1,16 @@
+:root { font-family: system-ui, sans-serif; color: #182331; background: #f5f7fa; }
+body { margin: 0; }
+main { max-width: 1200px; margin: 2rem auto; padding: 0 1rem; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+h1 { margin-bottom: .25rem; }
+p { line-height: 1.5; }
+button { padding: .7rem 1rem; border: 0; border-radius: .4rem; background: #175ba3; color: white; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+.table-wrap { overflow-x: auto; background: white; border: 1px solid #d9e0e8; border-radius: .5rem; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .75rem; border-bottom: 1px solid #e5eaf0; text-align: left; vertical-align: middle; }
+th { white-space: nowrap; background: #edf2f8; }
+td:first-child { min-width: 16rem; }
+input[type="text"] { box-sizing: border-box; width: 100%; min-width: 12rem; padding: .5rem; border: 1px solid #aab8c8; border-radius: .3rem; }
+input[type="checkbox"] { width: 1.1rem; height: 1.1rem; }
+#status { min-height: 1.5rem; }
