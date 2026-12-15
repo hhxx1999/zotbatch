@@ -13,6 +13,23 @@ from zotbatch.importers.base import BaseImporter
 from zotbatch.models import ImportItemResult, ImportPlan, PlanItem
 
 
+def _bridge_config(token_file: Path | None) -> dict[str, Any]:
+    path = token_file or (Path.home() / ".zotbatch" / "bridge-token.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def discover_bridge_port(token_file: Path | None = None) -> int:
+    """Use only an integer TCP port written by the plugin."""
+    port = _bridge_config(token_file).get("port")
+    if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
+        return port
+    return 23120
+
+
 def discover_bridge_token(explicit_token: str | None = None, token_file: Path | None = None) -> str:
     """Resolve the Bridge Bearer token from argument, env var, or ~/.zotbatch/bridge-token.json."""
     if explicit_token and explicit_token.strip():
@@ -20,16 +37,7 @@ def discover_bridge_token(explicit_token: str | None = None, token_file: Path | 
     env_tok = os.environ.get("ZOTBATCH_BRIDGE_TOKEN", "").strip()
     if env_tok:
         return env_tok
-    cfg_path = token_file or (Path.home() / ".zotbatch" / "bridge-token.json")
-    if cfg_path.exists():
-        try:
-            data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            tok = str(data.get("token") or "").strip()
-            if tok:
-                return tok
-        except Exception:  # noqa: BLE001
-            return ""
-    return ""
+    return str(_bridge_config(token_file).get("token") or "").strip()
 
 
 class BridgeImporter(BaseImporter):
@@ -45,7 +53,11 @@ class BridgeImporter(BaseImporter):
         token_file: Path | None = None,
         timeout: float = 30.0,
     ) -> None:
-        raw_url = base_url or os.environ.get("ZOTBATCH_BRIDGE_URL", "http://127.0.0.1:23120")
+        raw_url = (
+            base_url
+            or os.environ.get("ZOTBATCH_BRIDGE_URL", "").strip()
+            or f"http://127.0.0.1:{discover_bridge_port(token_file)}"
+        )
         self.base_url = raw_url.rstrip("/")
         self.token = discover_bridge_token(token, token_file=token_file)
         self.timeout = timeout

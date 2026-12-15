@@ -21,7 +21,25 @@ var ZotBatchBridge = (function () {
   let activePort = DEFAULT_PORT;
   // key -> { itemKey, attachmentKey, collectionKey, createdAt }
   const idempotency = new Map();
+  const MAX_SNAPSHOTS = 500;
   const snapshots = new Map();
+  const BIBLIOGRAPHIC_TYPES = new Set([
+    "artwork", "audioRecording", "bill", "blogPost", "book", "bookSection", "case",
+    "computerProgram", "conferencePaper", "dataset", "dictionaryEntry", "document",
+    "email", "encyclopediaArticle", "film", "forumPost", "hearing", "instantMessage",
+    "interview", "journalArticle", "letter", "magazineArticle", "manuscript", "map",
+    "newspaperArticle", "patent", "podcast", "preprint", "presentation", "radioBroadcast",
+    "report", "standard", "statute", "thesis", "tvBroadcast", "videoRecording", "webpage",
+  ]);
+
+  let writeQueue = Promise.resolve();
+
+  function enqueueWrite(work) {
+    const result = writeQueue.then(work);
+    // A rejected request must not block later writers.
+    writeQueue = result.catch(() => {});
+    return result;
+  }
 
   function generateToken() {
     const bytes = new Uint8Array(32);
@@ -141,7 +159,11 @@ var ZotBatchBridge = (function () {
     return null;
   }
 
-  async function ensureCollectionPath(collectionPath) {
+  function saveObject(object, inTransaction) {
+    return inTransaction ? object.save() : object.saveTx();
+  }
+
+  async function resolveCollectionPath(collectionPath, create, inTransaction = false) {
     if (!Array.isArray(collectionPath) || collectionPath.length === 0) {
       return null;
     }
@@ -159,13 +181,14 @@ var ZotBatchBridge = (function () {
 
       let found = siblings.find((c) => c.name === name);
       if (!found) {
+        if (!create) return null;
         found = new Zotero.Collection();
         found.libraryID = libraryID;
         found.name = name;
         if (parentID) {
           found.parentID = parentID;
         }
-        await found.saveTx();
+        await saveObject(found, inTransaction);
       }
       current = found;
       parentID = found.id;
@@ -173,12 +196,21 @@ var ZotBatchBridge = (function () {
     return current;
   }
 
+  function ensureCollectionPath(path, inTransaction = false) {
+    return resolveCollectionPath(path, true, inTransaction);
+  }
+
+  function findCollectionPath(path) {
+    return resolveCollectionPath(path, false);
+  }
+
   async function ensureNeedsPdfCollection() {
     return ensureCollectionPath(["Needs PDF"]);
   }
 
   function collectionKeys(item) {
-    return item.getCollections().map((id) => Zotero.Collections.get(id).key).sort();
+    return item.getCollections().map((id) => Zotero.Collections.get(id))
+      .filter(Boolean).map((collection) => collection.key).sort();
   }
 
   function validPath(path) {
@@ -191,13 +223,21 @@ var ZotBatchBridge = (function () {
         (body.collectionPath !== undefined && !validPath(body.collectionPath))) {
       return { status: 400, json: { error: "item and a valid collectionPath are required" } };
     }
+    const data = body.item;
+    const itemType = data.itemType === undefined ? "journalArticle" : data.itemType;
+    if (!BIBLIOGRAPHIC_TYPES.has(itemType)) {
+      return { status: 400, json: { error: "Invalid bibliographic itemType" } };
+    }
+    if (body.batchTag !== undefined &&
+        (typeof body.batchTag !== "string" || !body.batchTag.startsWith("zotbatch:batch-"))) {
+      return { status: 400, json: { error: "batchTag must start with 'zotbatch:batch-'" } };
+    }
     const key = String(body.idempotencyKey || "").trim();
     const replayed = key ? replayRecord("create:" + key) : null;
     if (replayed) return { status: 200, json: { ok: true, duplicate: true,
       itemKey: replayed.itemKey, collectionKey: replayed.collectionKey || null,
       needsPdfCollectionKey: replayed.needsPdfCollectionKey || null } };
-    const data = body.item;
-    const item = new Zotero.Item(data.itemType || "journalArticle");
+    const item = new Zotero.Item(itemType);
     item.libraryID = Zotero.Libraries.userLibraryID;
     const collection = body.collectionPath ? await ensureCollectionPath(body.collectionPath) : null;
     const needsPdf = body.needsPdf === true ? await ensureNeedsPdfCollection() : null;
@@ -224,7 +264,11 @@ var ZotBatchBridge = (function () {
       needsPdfCollectionKey: record.needsPdfCollectionKey } };
   }
 
-  async function handleOrganizeApply(body) {
+  function handleOrganizeApply(body) {
+    return enqueueWrite(() => applyOperations(body));
+  }
+
+  async function applyOperations(body) {
     if (!Array.isArray(body.operations) || !body.operations.length || body.operations.some((op) =>
       !op || typeof op.itemKey !== "string" || !op.itemKey.trim() ||
       !Array.isArray(op.addCollections || []) || !Array.isArray(op.removeCollections || []) ||
@@ -234,39 +278,96 @@ var ZotBatchBridge = (function () {
     if (body.allowMove !== true && body.operations.some((op) => (op.removeCollections || []).length)) {
       return { status: 400, json: { error: "allowMove=true is required to remove collections" } };
     }
+    const key = typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : "";
+    if (key) {
+      for (const snapshot of snapshots.values()) {
+        if (snapshot.key === key) return { status: 200, json: snapshot.result };
+      }
+    }
+
     const libraryID = Zotero.Libraries.userLibraryID;
-    const items = body.operations.map((op) => Zotero.Items.getByLibraryAndKey(libraryID, op.itemKey));
-    if (items.some((item) => !item || item.libraryID !== libraryID)) {
-      return { status: 404, json: { error: "itemKey not found in user library" } };
-    }
-    const entries = [];
-    const applied = [];
-    for (let i = 0; i < body.operations.length; i++) {
-      const op = body.operations[i], item = items[i], before = collectionKeys(items[i]);
-      const add = [], remove = [];
-      for (const path of op.addCollections || []) add.push((await ensureCollectionPath(path)).id);
-      for (const path of op.removeCollections || []) remove.push((await ensureCollectionPath(path)).id);
-      const next = new Set(item.getCollections());
-      for (const id of add) next.add(id);
-      for (const id of remove) next.delete(id);
-      item.setCollections(Array.from(next));
-      await item.saveTx();
-      const after = collectionKeys(item);
-      entries.push({ itemKey: op.itemKey, before, after });
-      applied.push({ itemKey: op.itemKey, added: after.filter((key) => !before.includes(key)),
-        removed: before.filter((key) => !after.includes(key)) });
-    }
+    const inTransaction = typeof Zotero.DB?.executeTransaction === "function";
     const snapshotId = generateToken();
-    snapshots.set(snapshotId, entries);
-    return { status: 200, json: { ok: true, applied, snapshotId } };
+    const entries = new Map();
+    const touched = new Map();
+    const applied = [];
+    const result = { ok: true, applied, snapshotId };
+
+    async function apply() {
+      // Resolve every removal before even creating an addition. Capture each
+      // item's original membership once, including when several ops target it.
+      const plan = [];
+      for (const op of body.operations) {
+        const item = Zotero.Items.getByLibraryAndKey(libraryID, op.itemKey);
+        if (!item || item.libraryID !== libraryID) {
+          return { status: 404, json: { error: "itemKey not found in user library" } };
+        }
+        const remove = [];
+        for (const path of op.removeCollections || []) {
+          const col = await findCollectionPath(path);
+          if (!col) {
+            return { status: 400, json: { error: "Collection not found: " + path.join("/") } };
+          }
+          remove.push(col.id);
+        }
+        if (!entries.has(op.itemKey)) {
+          entries.set(op.itemKey, { itemKey: op.itemKey, before: collectionKeys(item) });
+        }
+        plan.push({ op, item, remove });
+      }
+
+      snapshots.set(snapshotId, { key, entries, result });
+      for (const { op, item, remove } of plan) {
+        const entry = entries.get(op.itemKey);
+        const before = entry.after || entry.before;
+        const next = new Set(item.getCollections());
+        for (const path of op.addCollections || []) {
+          next.add((await ensureCollectionPath(path, inTransaction)).id);
+        }
+        for (const id of remove) next.delete(id);
+        // Record raw IDs before the setter: even a failed save can dirty the cache.
+        if (!touched.has(item)) touched.set(item, item.getCollections().slice());
+        item.setCollections(Array.from(next));
+        await saveObject(item, inTransaction);
+        const after = collectionKeys(item);
+        entry.after = after;
+        applied.push({ itemKey: op.itemKey, added: after.filter((k) => !before.includes(k)),
+          removed: before.filter((k) => !after.includes(k)) });
+      }
+      return { status: 200, json: result };
+    }
+
+    try {
+      const response = inTransaction ? await Zotero.DB.executeTransaction(apply) : await apply();
+      // A failed attempt must not evict a usable snapshot.
+      if (snapshots.size > MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value);
+      return response;
+    } catch (err) {
+      snapshots.delete(snapshotId);
+      const failed = [];
+      for (const [item, ids] of touched) {
+        try {
+          item.setCollections(ids);
+          if (!inTransaction) await item.saveTx();
+        } catch (restoreErr) {
+          failed.push(item.key);
+          Zotero.logError("ZotBatchBridge: failed to restore " + item.key + ": " + restoreErr);
+        }
+      }
+      return { status: 500, json: { error: String(err), restoreFailed: failed } };
+    }
   }
 
-  async function handleOrganizeUndo(body) {
-    const entries = snapshots.get(body.snapshotId);
-    if (!entries) return { status: 404, json: { error: "snapshotId not found" } };
+  function handleOrganizeUndo(body) {
+    return enqueueWrite(() => undoOperations(body));
+  }
+
+  async function undoOperations(body) {
+    const snapshot = snapshots.get(body.snapshotId);
+    if (!snapshot) return { status: 404, json: { error: "snapshotId not found" } };
     const restored = [], conflicts = [];
     const libraryID = Zotero.Libraries.userLibraryID;
-    for (const entry of entries) {
+    for (const entry of snapshot.entries.values()) {
       const item = Zotero.Items.getByLibraryAndKey(libraryID, entry.itemKey);
       if (!item || item.libraryID !== libraryID ||
           (!body.force && JSON.stringify(collectionKeys(item)) !== JSON.stringify(entry.after))) {
@@ -468,23 +569,23 @@ var ZotBatchBridge = (function () {
     }
 
     if (method === "POST" && path === "/v1/collections/ensure") {
-      const col = await ensureCollectionPath(parsedBody.collectionPath || []);
+      const col = await enqueueWrite(() => ensureCollectionPath(parsedBody.collectionPath || []));
       return {
         status: 200,
         json: { ok: true, collectionKey: col ? col.key : null },
       };
     }
 
-    if (method === "POST" && path === "/v1/items/create") return await handleCreateItem(parsedBody);
+    if (method === "POST" && path === "/v1/items/create") return enqueueWrite(() => handleCreateItem(parsedBody));
     if (method === "POST" && path === "/v1/organize/apply") return await handleOrganizeApply(parsedBody);
     if (method === "POST" && path === "/v1/organize/undo") return await handleOrganizeUndo(parsedBody);
 
     if (method === "POST" && path === "/v1/items/import") {
-      return await handleImportItem(parsedBody);
+      return enqueueWrite(() => handleImportItem(parsedBody));
     }
 
     if (method === "POST" && path === "/v1/batches/rollback") {
-      return await handleRollback(parsedBody);
+      return enqueueWrite(() => handleRollback(parsedBody));
     }
 
     return { status: 404, json: { error: "Not found: " + method + " " + path } };
