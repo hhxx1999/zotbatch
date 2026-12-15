@@ -4,6 +4,14 @@ All notable changes to `zotbatch` will be documented in this file.
 
 > **Independent versioning policy**: Python package (`pyproject.toml` / `zotbatch.__version__`) and the AGPL-3.0-or-later Zotero Bridge XPI (`zotero-bridge/manifest.json`) evolve independently when an iteration introduces no XPI changes.
 
+## [0.4.0] - 2026-12-15
+
+### Removed
+- **Breaking change.** Removed the `zotbatch echemdb` subcommand and the `pyyaml` core dependency. The adapter moved to [electrochem-verify](https://github.com/hhxx1999/electrochem-verify) v0.3.0. Install `electrochem-verify[echemdb]` and use `python -m diagnose.echemdb convert` or `python -m diagnose.echemdb pair`.
+
+### Fixed
+- [Bridge PR #4](https://github.com/hhxx1999/zotbatch/pull/4) merged after the v0.3.0 release. Organize writes are atomic and retries are idempotent. The Bridge validates item creation and collection removals before writing, and the client discovers the port the Bridge actually uses.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added (M2 batch: bridge write endpoints, local Web review page, folder watch, CNKI/Wanfang metadata import, echemDB connector)
