@@ -24,7 +24,6 @@ from zotbatch.discovery import (
     resolve_literature_inputs,
     search_literature,
 )
-from zotbatch.echemdb import convert as convert_echemdb
 from zotbatch.importers.bibtex import BibtexImporter
 from zotbatch.importers.bridge import BridgeImporter
 from zotbatch.importers.connector import ConnectorImporter
@@ -616,17 +615,6 @@ def _cmd_kb_validate(args: argparse.Namespace) -> int:
     return 0 if res["ok"] else 2
 
 
-def _cmd_echemdb(args: argparse.Namespace) -> int:
-    if args.echemdb_cmd == "convert":
-        paths = convert_echemdb(Path(args.yaml), Path(args.csv), Path(args.out))
-    else:
-        paths = convert_echemdb(
-            Path(args.a_yaml), Path(args.a_csv), Path(args.out),
-            b_yaml_path=Path(args.b_yaml), b_csv_path=Path(args.b_csv),
-        )
-    print("\n".join(str(path) for path in paths))
-    return 0
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="zotbatch",
@@ -644,17 +632,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_cn_import.add_argument("--out", required=True, help="Output candidates JSON path")
     p_cn_import.set_defaults(func=_cmd_cn_import)
 
-    # echemDB source data -> electrochem-verify LSV inputs
-    p_echemdb = sub.add_parser("echemdb", help="Convert echemDB CSV/YAML entries")
-    echemdb_sub = p_echemdb.add_subparsers(dest="echemdb_cmd", required=True)
-    p_echemdb_convert = echemdb_sub.add_parser("convert", help="Convert one entry to A.csv")
-    for flag in ("yaml", "csv", "out"):
-        p_echemdb_convert.add_argument(f"--{flag}", required=True)
-    p_echemdb_convert.set_defaults(func=_cmd_echemdb)
-    p_echemdb_pair = echemdb_sub.add_parser("pair", help="Convert two entries to A.csv and B.csv")
-    for flag in ("a-yaml", "a-csv", "b-yaml", "b-csv", "out"):
-        p_echemdb_pair.add_argument(f"--{flag}", required=True)
-    p_echemdb_pair.set_defaults(func=_cmd_echemdb)
     # status
     p_status = sub.add_parser("status", help="Check Zotero Local API, Connector, and Bridge health")
     p_status.add_argument("--zotero-url", default=None)

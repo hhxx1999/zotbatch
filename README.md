@@ -234,25 +234,6 @@ zotbatch run ./chinese-and-scanned-papers --llm --json
 
 ---
 
-## echemDB CSV + YAML to LSV diagnosis inputs
-
-Install the CLI with its declared dependencies, then convert one echemDB source entry:
-
-~~~bash
-zotbatch echemdb convert --yaml entry.yaml --csv entry.csv --out ./diagnose-input
-~~~
-
-This creates `A.csv`, `meta.json` and `manifest.json`. For two entries:
-
-~~~bash
-zotbatch echemdb pair --a-yaml a.yaml --a-csv a.csv --b-yaml b.yaml --b-csv b.csv --out ./diagnose-pair
-~~~
-
-The pair command also creates `B.csv`. Both commands refuse to replace existing output files. The manifest records the source citation, echemDB schema version, UTC generation time, CC-BY-4.0 license and SHA-256 hashes of each input. The converter reads column names and units from YAML, preferring the mapped current density `j`; it divides mapped current `I` by the recorded geometric area only when `j` is absent.
-
-Unknown experimental conditions remain `null` in `meta.json`. The LSV diagnoser can read the generated files, but may block a comparison until required conditions such as scan direction, cycle index and IR correction are supplied from evidence.
-
----
 ## MCP & AI Agent Integration
 
 Add to your MCP client config (Claude Desktop, Cursor, WorkBuddy, Antigravity, etc.):
@@ -281,9 +262,9 @@ Or install the bundled Agent Skill from [`skill/zotbatch/SKILL.md`](./skill/zotb
 - **Honest deduplication**: the plan records how many library items were compared (`zotero_indexed_items`) and sets `zotero_index_truncated` when a cap was reached, so a partial duplicate check is never reported as a complete one.
 - **Isolated state directories**: `~/.zotbatch/` (global Bridge runtime), `Path.cwd()/.zotbatch` (per-batch plans/reports), and `<vault>/../.zotbatch-kb` (configurable per-vault KB `state_dir`, strictly outside the Obsidian vault root).
 - **Opt-in PDF Hook allowlist**: `ZOTBATCH_PDF_HOOK` is disabled by default and requires both `--allow-pdf-hook` and `ZOTBATCH_PDF_HOOK_ALLOWLIST` (never `shell=True`).
-- **Zotero compatibility & scope**: Compatible with Zotero 7.0+ (Bridge XPI `0.3.0`, `strict_max_version: "10.*"`; install on Zotero 10.0.10 was tested by the author per commit `d0412b0`). Local agents (`127.0.0.1`) are supported today; cloud agents via Zotero Web API are planned for M3.
+- **Zotero compatibility & scope**: Compatible with Zotero 7.0+ (Bridge XPI `0.4.0`, `strict_max_version: "10.*"`; install on Zotero 10.0.10 was tested by the author per commit `d0412b0`). Local agents (`127.0.0.1`) are supported today; cloud agents via Zotero Web API are planned for M3.
 
-## Capabilities (v0.3.0)
+## Capabilities (v0.4.0)
 
 - **Read-only Zotero inspection & taxonomy health**: `zotbatch library collections|list|health --json`
 - **Multi-source search & legal OA fetch**: `zotbatch search "<query>"` & `zotbatch fetch <DOI|arXiv|title>` (strict exact-ID dedup; title-similar flagged `possible_duplicate`, never merged; paywalled items tagged `zotbatch:needs-pdf`)
@@ -292,11 +273,13 @@ Or install the bundled Agent Skill from [`skill/zotbatch/SKILL.md`](./skill/zotb
 - **Local Web review page**: `zotbatch web --plan plan.json --host 127.0.0.1 --port 0` (stdlib-only table to adjust collection paths / skip rows and export `plan.reviewed.json`; source plan untouched)
 - **Watch-folder polling**: `zotbatch watch --dir ./papers --once` (or `--interval N`) — hashes local PDFs, records queued rows in an append-only JSONL state file, dedups identical content, ignores non-PDF; `--execute` feeds queued PDFs into the `run` pipeline
 - **CNKI / Wanfang local bibliography import**: `zotbatch cn import --source cnki|wanfang --file references.ris --out candidates.json` (parses locally exported `.ris` / numbered `[J]` text; `needs_pdf: true`; never contacts CNKI/Wanfang)
-- **echemDB connector**: `zotbatch echemdb convert|pair` (echemDB CSV+YAML → `A.csv` / `meta.json` / `manifest.json`, plus `B.csv` for pairs; for `electrochem-verify` LSV diagnosis)
+
+> The echemDB CSV/YAML adapter moved to [electrochem-verify](https://github.com/hhxx1999/electrochem-verify) v0.3.0 (`python -m diagnose.echemdb convert|pair`, optional extra `electrochem-verify[echemdb]`).
 
 ## Roadmap
 
-- **v0.3.0 (Current / M2)**: Bridge write endpoints (`items/create`, `organize/apply`, conflict-aware `organize/undo`), `Needs PDF` collection support, local Web review page, watch-folder polling, CNKI/Wanfang local bibliography import, echemDB CSV+YAML connector; Python package and Bridge XPI both `0.3.0`.
+- **v0.4.0 (Current)** — Atomic, idempotent Bridge organize writes, input validation and port discovery. The only core Python dependency is `pypdf`.
+- **v0.3.0 (M2)**: Bridge write endpoints (`items/create`, `organize/apply`, conflict-aware `organize/undo`), `Needs PDF` collection support, local Web review page, watch-folder polling, CNKI/Wanfang local bibliography import; Python package and Bridge XPI both `0.3.0`.
 - **M1 (v0.1.5)**: Batch PDF pipeline + read-only Zotero inspection/health + multi-source OA search/fetch + read-only organize diff + Obsidian KB vault & FTS5 trigram index + 15 stdio MCP tools + `SKILL.md` (Bridge XPI stayed `0.1.4` through M1).
 - **Next / M3**: Zotero Web API write backend for cloud agents; watch-folder daemon mode (the current watcher is polling-only).
 
