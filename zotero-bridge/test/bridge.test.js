@@ -29,6 +29,7 @@ function makeEnv() {
     files: new Set(["/papers/paper.pdf"]),
   };
   let nextId = 0;
+  let tokenCounter = 0;
 
   class Collection {
     constructor() {
@@ -154,6 +155,7 @@ function makeEnv() {
     crypto: {
       getRandomValues: (arr) => {
         for (let i = 0; i < arr.length; i++) arr[i] = i % 256;
+        new DataView(arr.buffer).setUint32(0, ++tokenCounter);
         return arr;
       },
     },
@@ -392,4 +394,180 @@ test("new endpoints are routed behind Bearer authentication", async () => {
   const undone = await bridge._internals.routeRequest("POST", "/v1/organize/undo",
     { authorization: "Bearer secret" }, JSON.stringify({ snapshotId: applied.json.snapshotId }));
   assert.deepEqual(Array.from(undone.json.restored), [created.json.itemKey]);
+});
+
+test("items/create rejects invalid itemType and batchTag before creating anything", async () => {
+  const { bridge, db } = makeEnv();
+  const create = bridge._internals.handleCreateItem;
+  for (const itemType of ["note", "attachment", "annotation", "bogus", "", null, ["book"]]) {
+    const result = await create({ item: { itemType }, collectionPath: ["New"] });
+    assert.equal(result.status, 400);
+    assert.match(result.json.error, /itemType/);
+  }
+  for (const batchTag of ["ordinary", "zotbatch:other", "", null, 42]) {
+    const result = await create({ item: {}, batchTag, needsPdf: true });
+    assert.equal(result.status, 400);
+    assert.match(result.json.error, /zotbatch:batch-/);
+  }
+  assert.equal(db.items.length, 0);
+  assert.equal(db.collections.length, 0);
+  for (const itemType of ["book", "preprint", "conferencePaper", "thesis"]) {
+    assert.equal((await create({ item: { itemType } })).status, 201);
+  }
+});
+
+async function organizeFixture() {
+  const { bridge, db, sandbox } = makeEnv();
+  const api = bridge._internals;
+  for (const title of ["One", "Two"]) {
+    await api.handleCreateItem({ item: { title }, collectionPath: ["Original"] });
+  }
+  const operations = db.items.map((item) => ({
+    itemKey: item.key, addCollections: [["New"]], removeCollections: [["Original"]]
+  }));
+  return { api, db, sandbox, body: { allowMove: true, operations } };
+}
+
+test("organize/apply rejects a missing removal path before any write", async () => {
+  const { api, db, body } = await organizeFixture();
+  body.operations[1].removeCollections.push(["Original", "Missing"]);
+  const before = db.items.map((item) => item.getCollections());
+  let saves = 0;
+  for (const item of db.items) item.saveTx = async () => { saves++; };
+  const result = await api.handleOrganizeApply(body);
+  assert.equal(result.status, 400);
+  assert.match(result.json.error, /Original\/Missing/);
+  assert.equal(saves, 0);
+  assert.deepEqual(db.collections.map((col) => col.name), ["Original"]);
+  assert.deepEqual(db.items.map((item) => item.getCollections()), before);
+});
+
+test("organize/apply restores saved and failing items after the second saveTx throws", async () => {
+  const { api, db, body } = await organizeFixture();
+  const before = db.items.map((item) => Array.from(item.getCollections()));
+  const persisted = before.slice();
+  let saves = 0;
+  db.items.forEach((item, index) => {
+    item.saveTx = async () => {
+      persisted[index] = Array.from(item.getCollections());
+      if (++saves === 2) throw new Error("second save failed");
+    };
+  });
+  body.idempotencyKey = "retry";
+  const result = await api.handleOrganizeApply(body);
+  assert.equal(result.status, 500);
+  assert.match(result.json.error, /second save failed/);
+  assert.deepEqual(db.items.map((item) => Array.from(item.getCollections())), before);
+  assert.deepEqual(persisted, before);
+  const retry = await api.handleOrganizeApply(body);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.json.applied.length, 2);
+});
+
+test("organize/apply uses save inside a transaction and restores cached items on abort", async () => {
+  const { api, db, body, sandbox } = await organizeFixture();
+  const { Zotero } = sandbox;
+  const calls = [];
+  Zotero.DB = { async executeTransaction(run) {
+    calls.push("begin");
+    await run();
+    throw new Error("commit failed");
+  } };
+  Zotero.Collection.prototype.save = async function () {
+    calls.push("collection");
+    db.collections.push(this);
+  };
+  Zotero.Item.prototype.save = async () => { calls.push("item"); };
+  const result = await api.handleOrganizeApply(body);
+  assert.equal(result.status, 500);
+  assert.match(result.json.error, /commit failed/);
+  assert.deepEqual(calls, ["begin", "collection", "item", "item"]);
+  for (const item of db.items) assert.deepEqual(Array.from(item.getCollections()), [db.collections[0].id]);
+});
+
+test("organize/apply replays concurrent and later requests without saving twice", async () => {
+  const { api, db, body } = await organizeFixture();
+  body.idempotencyKey = "same";
+  let saves = 0;
+  for (const item of db.items) item.saveTx = async () => { saves++; };
+  const [first, replay] = await Promise.all([
+    api.handleOrganizeApply(body), api.handleOrganizeApply(body)
+  ]);
+  assert.equal(first.status, 200);
+  assert.ok(first.json.snapshotId);
+  assert.deepEqual(replay.json, first.json);
+  assert.deepEqual((await api.handleOrganizeApply(body)).json, first.json);
+  assert.equal(saves, 2);
+});
+
+test("organize serializes concurrent applies and undo in request order", async () => {
+  const { api, db, body } = await organizeFixture();
+  const item = db.items[0];
+  const first = await api.handleOrganizeApply(body);
+  const writes = [];
+  item.saveTx = async () => {
+    writes.push("start");
+    await new Promise((resolve) => setImmediate(resolve));
+    writes.push("end");
+  };
+  const add = (name) => api.handleOrganizeApply({
+    operations: [{ itemKey: item.key, addCollections: [[name]] }]
+  });
+  const [a, b, undo] = await Promise.all([
+    add("A"), add("B"), api.handleOrganizeUndo({ snapshotId: first.json.snapshotId, force: true })
+  ]);
+  assert.deepEqual([a.status, b.status, undo.status], [200, 200, 200]);
+  assert.notEqual(a.json.snapshotId, b.json.snapshotId);
+  assert.deepEqual(writes, ["start", "end", "start", "end", "start", "end"]);
+  assert.deepEqual(Array.from(item.getCollections()), [db.collections[0].id]);
+});
+
+test("organize ignores unknown collection IDs when computing key differences", async () => {
+  const { api, db, body } = await organizeFixture();
+  db.items[0].addToCollection(999);
+  const result = await api.handleOrganizeApply(body);
+  assert.equal(result.status, 200);
+  assert.deepEqual(Array.from(result.json.applied[0].removed), [db.collections[0].key]);
+  assert.ok(db.items[0].getCollections().includes(999));
+});
+
+test("organize snapshots evict the oldest entry and its replay key after 500 successes", async () => {
+  const { api, db } = await organizeFixture();
+  const operations = [{ itemKey: db.items[0].key }];
+  const request = { operations, idempotencyKey: "oldest" };
+  const first = await api.handleOrganizeApply(request);
+  const second = await api.handleOrganizeApply({ operations });
+  for (let i = 0; i < 499; i++) {
+    assert.equal((await api.handleOrganizeApply({ operations })).status, 200);
+  }
+  assert.equal((await api.handleOrganizeUndo(first.json)).status, 404);
+  assert.equal((await api.handleOrganizeUndo(second.json)).status, 200);
+  assert.notEqual((await api.handleOrganizeApply(request)).json.snapshotId, first.json.snapshotId);
+});
+
+test("organize commits repeated operations in one transaction and undoes to original", async () => {
+  const { api, db, sandbox } = await organizeFixture();
+  const { Zotero } = sandbox;
+  const itemKey = db.items[0].key;
+  const original = db.collections[0].id;
+  let transactions = 0;
+  Zotero.DB = { async executeTransaction(run) {
+    transactions++;
+    return await run();
+  } };
+  Zotero.Collection.prototype.save = async function () { db.collections.push(this); };
+  Zotero.Item.prototype.save = async () => {};
+  const result = await api.handleOrganizeApply({
+    allowMove: true, operations: [
+      { itemKey, addCollections: [["A"]] },
+      { itemKey, addCollections: [["B"]], removeCollections: [["Original"]] }
+    ]
+  });
+  assert.equal(result.status, 200);
+  assert.equal(transactions, 1);
+  assert.equal(result.json.applied.length, 2);
+  assert.deepEqual(Array.from(result.json.applied[1].added), [db.collections[2].key]);
+  const undo = await api.handleOrganizeUndo({ snapshotId: result.json.snapshotId });
+  assert.deepEqual(Array.from(undo.json.restored), [itemKey]);
+  assert.deepEqual(Array.from(db.items[0].getCollections()), [original]);
 });
