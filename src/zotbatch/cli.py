@@ -40,6 +40,8 @@ from zotbatch.models import (
 from zotbatch.organizer import (
     OrganizeProposal,
     build_organize_plan,
+    organize_apply,
+    organize_undo,
     render_organize_plan_markdown,
 )
 from zotbatch.planner import build_import_plan
@@ -540,6 +542,37 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
     return 2 if s["failed"] > 0 else 0
 
 
+def _cmd_organize_write(args: argparse.Namespace) -> int:
+    if args.organize_cmd == "apply":
+        code, result = organize_apply(
+            Path(args.proposal_path), execute=args.execute, allow_move=args.allow_move,
+            idempotency_key=args.idempotency_key, bridge_url=args.bridge_url, bridge_token=args.bridge_token,
+        )
+    else:
+        code, result = organize_undo(
+            args.snapshot_id, force=args.force, bridge_url=args.bridge_url, bridge_token=args.bridge_token,
+        )
+    if args.json:
+        _emit(result, as_json=True, text_fallback="")
+        return code
+
+    stream = sys.stderr if code else sys.stdout
+    if result["error"]:
+        print(f"Error: {result['error']}", file=stream)
+    if args.organize_cmd == "undo":
+        print(f"Restored: {result['restoredCount']}, conflicts: {result['conflicts']}", file=stream)
+    elif not code:
+        if args.execute:
+            print(f"snapshotId: {result['snapshotId']} (applied {result['appliedCount']})")
+            for warning in result["warnings"]:
+                print(f"Warning: {warning}", file=sys.stderr)
+            print(f"zotbatch organize undo {result['snapshotId']}")
+        else:
+            print(f"Dry run (skipped {result['skippedCount']}). Review before using --execute.")
+            print(json.dumps(result["operations"], ensure_ascii=False, indent=2))
+    return code
+
+
 def _cmd_organize_plan(args: argparse.Namespace) -> int:
     raw = json.loads(Path(args.proposals_json).read_text(encoding="utf-8"))
     prop_list = raw.get("proposals", raw) if isinstance(raw, dict) else raw
@@ -827,8 +860,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--json", action="store_true")
     p_fetch.set_defaults(func=_cmd_fetch)
 
-    # organize (M1 STRICTLY read-only `plan` only — NO apply/undo!)
-    p_org = sub.add_parser("organize", help="Zotero taxonomy diff planning (read-only plan)")
+    p_org = sub.add_parser("organize", help="Plan, apply or undo Zotero collection changes")
     org_sub = p_org.add_subparsers(dest="organize_cmd", required=True)
     p_org_plan = org_sub.add_parser("plan", help="Validate taxonomy proposals and render read-only diff")
     p_org_plan.add_argument("proposals_json", help="JSON file containing taxonomy proposals")
@@ -839,6 +871,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_org_plan.add_argument("--markdown", default=None)
     p_org_plan.add_argument("--json", action="store_true")
     p_org_plan.set_defaults(func=_cmd_organize_plan)
+
+    p_apply = org_sub.add_parser("apply", help="Preview collection changes locally or execute via Bridge")
+    p_apply.add_argument("proposal_path", help="Original proposal JSON file, not the plan output")
+    p_apply.add_argument("--execute", action="store_true", help="Write after user confirmation (default: dry-run)")
+    p_apply.add_argument("--allow-move", action="store_true", help="Permit collection removals, even in preview")
+    p_apply.add_argument("--idempotency-key", help="Override the SHA-256 of the normalized operations and move policy")
+    p_undo = org_sub.add_parser("undo", help="Restore a Bridge snapshot immediately (no dry-run)")
+    p_undo.add_argument("snapshot_id", help="In-memory snapshotId from organize apply --execute")
+    p_undo.add_argument("--force", action="store_true", help="Overwrite intervening collection changes")
+    for command in (p_apply, p_undo):
+        command.add_argument("--bridge-url")
+        command.add_argument("--bridge-token")
+        command.add_argument("--json", action="store_true")
+        command.set_defaults(func=_cmd_organize_write)
 
     # kb (M1 Obsidian-compatible vault & FTS5 trigram index)
     p_kb = sub.add_parser("kb", help="Obsidian-compatible Markdown knowledge base projection & FTS5 search")

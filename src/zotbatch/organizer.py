@@ -1,7 +1,6 @@
 """Plan read-only taxonomy changes for Zotero.
 
-The CLI and MCP produce a reviewable OrganizePlan. Only the Bridge HTTP API
-can apply or undo organization changes.
+CLI and MCP preview a read-only plan and share collection writes via Bridge.
 
 - Default policy is additive-only (`allow_move=False`): proposals that remove existing
   collections or tags are explicitly flagged `blocked_requires_allow_move`.
@@ -9,10 +8,14 @@ can apply or undo organization changes.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
+from zotbatch.importers.bridge_client import BridgeBusinessError, BridgeClient, BridgeTransportError
 from zotbatch.models import SCHEMA_VERSION, utc_now_iso
 from zotbatch.zotero_local import ZoteroLibrarySnapshot
 
@@ -90,8 +93,8 @@ class OrganizePlan:
     allow_move: bool
     executable_in_m1: bool = False
     note: str = (
-        "Read-only Declarative Taxonomy Diff. Bridge HTTP supports items/create, "
-        "organize/apply and organize/undo. The CLI and MCP do not expose these operations."
+        "Read-only Declarative Taxonomy Diff. Use the original proposals with organize apply "
+        "to preview collection changes. Tag changes cannot be applied."
     )
     entries: list[OrganizeDiffEntry] = field(default_factory=list)
     schema_version: str = SCHEMA_VERSION
@@ -227,3 +230,145 @@ def render_organize_plan_markdown(plan: OrganizePlan) -> str:
         rt = ", ".join(e.remove_tags) or "-"
         lines.append(f"| `{e.item_key}` | `{e.status}` | {ac} | {rc} | {at} | {rt} | {e.reason} |")
     return "\n".join(lines) + "\n"
+
+
+def _collection_operations(data: bytes) -> tuple[list[dict[str, Any]], int]:
+    raw = json.loads(data.decode("utf-8"))
+    proposals = raw.get("proposals", raw) if isinstance(raw, dict) else raw
+    if not isinstance(proposals, list):
+        raise ValueError("Expected a proposal list or an object containing a proposals list")
+    operations = []
+    for i, entry in enumerate(proposals):
+        if not isinstance(entry, dict) or not isinstance(entry.get("item_key"), str) or not entry["item_key"].strip():
+            raise ValueError(f"Proposal {i} requires a non-empty item_key")
+        if entry.get("add_tags") or entry.get("remove_tags"):
+            raise ValueError("Bridge apply supports collections only, not tags")
+        # from_dict also accepts loosely typed plan input. Do not silently coerce writes.
+        for field_name in ("add_collections", "remove_collections"):
+            paths = entry.get(field_name, [])
+            if not isinstance(paths, list):
+                raise ValueError(f"Proposal {i}: {field_name} must be a list")
+            for path in paths:
+                if isinstance(path, str) and path.replace("\\", "").replace("/", "").strip():
+                    continue
+                if isinstance(path, list) and path and all(isinstance(x, str) and x.strip() for x in path):
+                    continue
+                raise ValueError(f"Proposal {i}: invalid path in {field_name}")
+        proposal = OrganizeProposal.from_dict(entry)
+        if proposal.add_collections or proposal.remove_collections:
+            operations.append({
+                "itemKey": proposal.item_key,
+                "addCollections": proposal.add_collections,
+                "removeCollections": proposal.remove_collections,
+            })
+    return operations, len(proposals) - len(operations)
+
+
+def _append_history(data: bytes, result: dict[str, Any]) -> None:
+    record = {
+        "at": utc_now_iso(),
+        "proposal_hash": hashlib.sha256(data).hexdigest(),
+        "idempotencyKey": result["idempotencyKey"],
+        "snapshotId": result["snapshotId"],
+        "appliedCount": result["appliedCount"],
+    }
+    try:
+        history = Path.home() / ".zotbatch" / "organize-history.jsonl"
+        history.parent.mkdir(parents=True, exist_ok=True)
+        with history.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record) + "\n")
+    except (OSError, RuntimeError) as exc:
+        result["warnings"].append(f"Could not append organize-history.jsonl: {exc}")
+
+
+def organize_apply(
+    proposal_path: Path,
+    *,
+    execute: bool = False,
+    allow_move: bool = False,
+    idempotency_key: str | None = None,
+    bridge_url: str | None = None,
+    bridge_token: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Return the CLI status and the same structured result for CLI and MCP."""
+    result: dict[str, Any] = {
+        "ok": False, "mode": "execute" if execute is True else "dry_run",
+        "snapshotId": None, "idempotencyKey": idempotency_key,
+        "appliedCount": 0, "skippedCount": 0, "operations": [], "applied": [],
+        "warnings": [], "error": None,
+    }
+    try:
+        if not isinstance(execute, bool) or not isinstance(allow_move, bool):
+            raise ValueError("execute and allow_move must be booleans")
+        data = proposal_path.read_bytes()
+        operations, result["skippedCount"] = _collection_operations(data)
+        result["operations"] = operations
+        if not operations:
+            raise ValueError("nothing to apply")
+        if not allow_move and any(op["removeCollections"] for op in operations):
+            raise ValueError("Removing collections requires --allow-move (allow_move=true)")
+        if idempotency_key is None:
+            canonical = json.dumps(
+                {"allowMove": allow_move, "operations": operations},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            )
+            idempotency_key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        elif not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            raise ValueError("idempotency_key must be a non-empty string")
+        result["idempotencyKey"] = idempotency_key
+    except (OSError, ValueError, RecursionError) as exc:
+        result["error"] = str(exc)
+        return 2, result
+
+    if execute:
+        try:
+            client = BridgeClient(bridge_url, token=bridge_token)
+            response = client.organize_apply(
+                operations, allow_move=allow_move, idempotency_key=idempotency_key
+            )
+            snapshot_id, applied = response.get("snapshotId"), response.get("applied")
+            if not isinstance(snapshot_id, str) or not snapshot_id.strip() or not isinstance(applied, list):
+                raise BridgeTransportError("Invalid Bridge apply response: expected snapshotId and applied")
+        except (BridgeBusinessError, BridgeTransportError) as exc:
+            result["error"] = str(exc)
+            return (2 if isinstance(exc, BridgeBusinessError) else 1), result
+        result.update(snapshotId=snapshot_id, applied=applied, appliedCount=len(applied))
+        _append_history(data, result)
+    result["ok"] = True
+    return 0, result
+
+
+def organize_undo(
+    snapshot_id: str,
+    *,
+    force: bool = False,
+    bridge_url: str | None = None,
+    bridge_token: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Undo immediately. A conflict can coexist with successful restorations."""
+    result: dict[str, Any] = {
+        "ok": False, "snapshotId": snapshot_id, "restoredCount": 0,
+        "restored": [], "conflicts": [], "error": None,
+    }
+    if not isinstance(snapshot_id, str) or not snapshot_id.strip() or not isinstance(force, bool):
+        result["error"] = "Expected a non-empty snapshot_id and a boolean force"
+        return 2, result
+    try:
+        response = BridgeClient(bridge_url, token=bridge_token).organize_undo(snapshot_id, force=force)
+        restored, conflicts = response.get("restored"), response.get("conflicts")
+        if not isinstance(restored, list) or not isinstance(conflicts, list):
+            raise BridgeTransportError("Invalid Bridge undo response: expected restored and conflicts")
+    except BridgeBusinessError as exc:
+        result["error"] = str(exc)
+        if exc.status == 404:
+            result["error"] += " (snapshot 只存在插件内存里，可能因 Zotero/插件重启或超过 500 条上限而失效)"
+        return 2, result
+    except BridgeTransportError as exc:
+        result["error"] = str(exc)
+        return 1, result
+    result.update(restored=restored, restoredCount=len(restored), conflicts=conflicts)
+    if conflicts and not force:
+        result["error"] = "Undo conflicts: review affected items before using --force"
+        return 2, result
+    result["ok"] = True
+    return 0, result

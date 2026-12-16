@@ -311,21 +311,34 @@ def test_organize_plan_additive_guard_and_allow_move() -> None:
     assert statuses_move["PAPER001"] == "planned_move"
 
 
-def test_g6_counterexample_organize_apply_undo_and_items_create_absent(tmp_path: Path) -> None:
-    with pytest.raises(SystemExit) as exc_apply:
-        main(["organize", "apply", str(tmp_path / "p.json")])
-    assert exc_apply.value.code != 0
+def test_g6_organize_writes_require_inputs_and_items_create_absent(tmp_path: Path, monkeypatch, capsys) -> None:
+    from unittest.mock import Mock
 
-    with pytest.raises(SystemExit) as exc_undo:
-        main(["organize", "undo", "snap123"])
-    assert exc_undo.value.code != 0
+    from zotbatch.importers.bridge_client import BridgeClient
 
-    for forbidden in ("zotbatch_organize_apply", "zotbatch_organize_undo", "zotbatch_items_create"):
+    request = Mock(return_value=(404, {"error": "snapshotId not found"}))
+    monkeypatch.setattr(BridgeClient, "_request", request)
+    proposal = tmp_path / "p.json"
+    assert main(["organize", "apply", str(proposal)]) == 2
+    proposal.write_text("{", encoding="utf-8")
+    assert main(["organize", "apply", str(proposal)]) == 2
+    request.assert_not_called()
+    assert main(["organize", "undo", "snap123"]) == 2
+    request.assert_called_once_with("POST", "/v1/organize/undo", {"snapshotId": "snap123", "force": False})
+    assert "404" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc_create:
+        main(["items", "create"])
+    assert exc_create.value.code == 2
+
+    for tool in ("zotbatch_organize_apply", "zotbatch_organize_undo", "zotbatch_items_create"):
         resp = handle_rpc_message(
-            {"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": forbidden, "arguments": {}}}
+            {"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": tool, "arguments": {}}}
         )
         assert resp is not None
         assert resp["result"]["isError"] is True
+        if tool == "zotbatch_items_create":
+            assert "Unknown tool" in resp["result"]["content"][0]["text"]
+    assert request.call_count == 1
 
 
 def test_cli_library_health_against_mock_http(capsys) -> None:
