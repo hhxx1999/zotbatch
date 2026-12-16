@@ -828,7 +828,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.set_defaults(func=_cmd_fetch)
 
     # organize (M1 STRICTLY read-only `plan` only — NO apply/undo!)
-    p_org = sub.add_parser("organize", help="Read-only Zotero taxonomy diff planning (apply/undo deferred to M2)")
+    p_org = sub.add_parser("organize", help="Zotero taxonomy diff planning (read-only plan)")
     org_sub = p_org.add_subparsers(dest="organize_cmd", required=True)
     p_org_plan = org_sub.add_parser("plan", help="Validate taxonomy proposals and render read-only diff")
     p_org_plan.add_argument("proposals_json", help="JSON file containing taxonomy proposals")

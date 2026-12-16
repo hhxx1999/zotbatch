@@ -5,7 +5,9 @@ Contract invariants (M1 / 0.1.5):
 - Title-similar items WITHOUT a shared exact DOI/arXiv ID are marked `possible_duplicate`
   and NEVER auto-merged or auto-skipped (preserves preprint + published pairs).
 - Legal OA waterfall only: arXiv -> PMC -> OpenAlex OA -> Unpaywall -> optional allowlisted Hook.
-- Paywalled items (Option A): tagged `zotbatch:needs-pdf` (dedicated `Needs PDF` collection deferred to M2).
+- Paywalled items are tagged `zotbatch:needs-pdf`. With `needsPdf: true`, Bridge
+  `POST /v1/items/create` creates the root `Needs PDF` collection if needed and adds
+  the item to it. Neither the CLI nor MCP calls this endpoint.
 - ZOTBATCH_PDF_HOOK is disabled by default; requires explicit `--allow-pdf-hook` AND executable basename
   in `ZOTBATCH_PDF_HOOK_ALLOWLIST` (no `shell=True`), with every invocation logged into audit output.
 """
@@ -25,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from zotbatch import __version__
 from zotbatch.identifiers import normalize_arxiv_id, normalize_doi
 from zotbatch.models import (
     AttachmentMode,
@@ -47,7 +50,7 @@ from zotbatch.providers import (
 from zotbatch.zotero_local import ExistingLibraryIndex
 
 NEEDS_PDF_TAG = "zotbatch:needs-pdf"
-DEFAULT_UA = "zotbatch/0.1.5 (https://github.com/hhxx1999/zotbatch)"
+DEFAULT_UA = f"zotbatch/{__version__} (https://github.com/hhxx1999/zotbatch)"
 
 
 class PdfHookSecurityError(PermissionError):
@@ -114,7 +117,7 @@ def _title_similarity(a: str, b: str) -> float:
 
 
 def _headers(mailto: str = "") -> dict[str, str]:
-    ua = f"zotbatch/0.1.5 (mailto:{mailto})" if mailto else DEFAULT_UA
+    ua = f"zotbatch/{__version__} (mailto:{mailto})" if mailto else DEFAULT_UA
     return {"User-Agent": ua, "Accept": "application/json"}
 
 

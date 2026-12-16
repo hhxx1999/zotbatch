@@ -1,11 +1,11 @@
-# ZotBatch M1 (v0.1.5) CLI & MCP Reference
+# ZotBatch (v0.4.0) CLI & MCP Reference
 
 ## State Directories
 - `~/.zotbatch/`: Global Bridge plugin runtime state (`bridge-token.json`, `bridge-idempotency.json`).
 - `Path.cwd()/.zotbatch` (or `--work-dir`): Per-batch import plans, checkpoints, and reports.
 - `<vault>/../.zotbatch-kb` (or `--state-dir`): KB Vault derived state (`kb.sqlite`, `aliases.json`). Must remain outside the Obsidian Vault root.
 
-## M1 CLI Commands
+## CLI Commands
 
 ### 1. Read-Only Zotero Library Inspection
 ```bash
@@ -20,10 +20,10 @@ zotbatch search "electrochemical CO2 reduction" --limit 10 --year-from 2022 -o s
 zotbatch fetch "10.1038/s41586-021-03819-2" "1706.03762" --json
 zotbatch fetch --from-file search.json --execute --backend connector --json
 ```
-- Paywalled items without OA PDF receive tag `zotbatch:needs-pdf` (metadata-only write supported via `connector` or `bibtex`; `bridge` marks them `deferred_no_pdf` until M2 adds `/v1/items/create`).
+- Items without an OA PDF receive the `zotbatch:needs-pdf` tag. Use `connector` or `bibtex` for metadata-only records. Bridge PDF imports require a local PDF and report `deferred_no_pdf` when it is missing. The plugin supports `POST /v1/items/create` over HTTP, but neither the CLI nor MCP calls it.
 - Opt-in Hook requires both `--allow-pdf-hook` and `ZOTBATCH_PDF_HOOK_ALLOWLIST`.
 
-### 3. Read-Only Organize Diff Planning (M1)
+### 3. Read-Only Organize Diff Planning
 ```bash
 zotbatch organize plan proposals.json --markdown diff.md --json
 zotbatch organize plan proposals.json --allow-move --json
@@ -54,7 +54,27 @@ zotbatch kb read ./my-vault AB12CD34 --section notes --json
 zotbatch kb validate ./my-vault --json
 ```
 
+### 5. Batch Operations and Local Workflows (v0.2+ / v0.3)
+
+| Task | Example | Effect |
+| :--- | :--- | :--- |
+| Check connectivity | `zotbatch status --json` | Checks the Local API, Connector and Bridge. |
+| Preview a batch | `zotbatch run ./papers --mode stored --json` | Scans, resolves and plans. After review, add `--execute --backend bridge --resume` to import. |
+| Review a plan | `zotbatch web --plan plan.json --host 127.0.0.1 --port 0` | Serves a local page on a free port. Export saves `plan.reviewed.json` beside the original without importing. |
+| Queue PDFs | `zotbatch watch --dir ./papers --once` | Polls once and queues new PDFs. Omit `--once` to keep polling. |
+| Parse local references | `zotbatch cn import --source cnki --file x.ris --out candidates.json` | Parses offline without importing. Use `--source wanfang` for Wanfang exports. |
+| Preview rollback | `zotbatch rollback <batch_id> --dry-run --json` | Lists matches. Removing `--dry-run` moves matching items to Zotero Trash via Bridge. |
+
 ## MCP Tools (`zotbatch mcp`)
-- v0.1 preserved: `zotbatch_status`, `zotbatch_scan`, `zotbatch_plan`, `zotbatch_import`, `zotbatch_rollback`
-- M1 added: `zotbatch_library_query`, `zotbatch_library_health`, `zotbatch_search`, `zotbatch_fetch`, `zotbatch_organize_plan`, `zotbatch_kb_sync`, `zotbatch_kb_overview`, `zotbatch_kb_search`, `zotbatch_kb_read`, `zotbatch_kb_validate`
-- Deliberately absent in M1: `zotbatch_organize_apply`, `zotbatch_organize_undo`, `zotbatch_items_create`.
+
+The stdio server exposes 15 tools.
+
+- Batch operations: `zotbatch_status`, `zotbatch_scan`, `zotbatch_plan`, `zotbatch_import`, `zotbatch_rollback`
+- Library inspection: `zotbatch_library_query`, `zotbatch_library_health`
+- Discovery and retrieval: `zotbatch_search`, `zotbatch_fetch`
+- Read-only organization: `zotbatch_organize_plan`
+- Knowledge base: `zotbatch_kb_sync`, `zotbatch_kb_overview`, `zotbatch_kb_search`, `zotbatch_kb_read`, `zotbatch_kb_validate`
+
+MCP import, rollback and fetch default to `dry_run: true`. The CLI `rollback` command requires an explicit `--dry-run` for previews.
+
+Only Bridge HTTP exposes `POST /v1/items/create`, `POST /v1/organize/apply` and `POST /v1/organize/undo`. Use the Bearer token and `port` from `~/.zotbatch/bridge-token.json`. The CLI has no corresponding commands and MCP does not expose `zotbatch_items_create`, `zotbatch_organize_apply` or `zotbatch_organize_undo`.

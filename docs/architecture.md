@@ -14,8 +14,14 @@
 | `zotbatch/pdf_extract.py` | Leading-page text & metadata extraction (`pymupdf` -> `pypdf`), identifier regexes (DOI/arXiv/PMID/ISBN/CNKI hints), scanned-PDF detection, safe `shlex` OCR hook |
 | `zotbatch/scanner.py` | Recursive directory traversal, SHA-256 content hashing, relative folder -> nested collection mapping |
 | `zotbatch/providers.py` | Multi-source waterfall resolver with injectable HTTP transports (CrossRef, OpenAlex, arXiv, PubMed, EN/ZH heuristic, opt-in LLM) |
+| `zotbatch/providers_cn.py` | Parses local CNKI and Wanfang bibliography exports into candidates offline |
 | `zotbatch/zotero_local.py` | Read-only Zotero 7/8 Local API client (`127.0.0.1:23119/api/`) for deduplication index and health checks |
 | `zotbatch/planner.py` | Deduplication gate (in-batch + Zotero library) & confidence review threshold producing `ImportPlan` |
 | `zotbatch/importers/` | `BaseImporter` + `CheckpointStore` + `BridgeImporter` / `ConnectorImporter` / `BibtexImporter` |
-| `zotbatch/mcp_server.py` | Zero-dependency JSON-RPC 2.0 stdio MCP server exposing 5 structured tools |
-| `zotero-bridge/` | Minimal Zotero 7/8+ bootstrapped plugin (`manifest.json`, `bootstrap.js`, `bridge-server.js`) binding strictly to `127.0.0.1:23120` with 256-bit Bearer token auth |
+| `zotbatch/importers/bridge.py` | Discovers the loopback port from `port` in `~/.zotbatch/bridge-token.json` (fallback `23120`) unless a Bridge URL is supplied. Uses Bearer authentication for PDF imports and batch rollback. |
+| `zotbatch/web.py` | Serves the local plan review page and exports `plan.reviewed.json` without importing into Zotero |
+| `zotbatch/watch.py` | Polls a directory for PDFs, deduplicates by SHA-256 and records queue state in JSONL |
+| `zotbatch/mcp_server.py` | Zero-dependency JSON-RPC 2.0 stdio MCP server exposing **15** structured tools |
+| `zotero-bridge/` | Zotero 7/8+ plugin with 7 loopback routes. Health check via `GET /health`. Bearer-authenticated writes via `POST /v1/collections/ensure`, `POST /v1/items/create`, `POST /v1/organize/apply`, `POST /v1/organize/undo`, `POST /v1/items/import` and `POST /v1/batches/rollback`. |
+
+The plugin tries ports `23120`, `23121` and `23122` on `127.0.0.1` in order. It records the bound `port` and Bearer token in `~/.zotbatch/bridge-token.json`. Writes use the official Zotero JavaScript API. Metadata-only creation and organization apply/undo are available only over Bridge HTTP.

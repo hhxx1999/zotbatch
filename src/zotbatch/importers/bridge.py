@@ -114,9 +114,9 @@ class BridgeImporter(BaseImporter):
                 collection_path=list(item.collection_path),
                 attachment_mode=item.attachment_mode,
                 reason=(
-                    "deferred_no_pdf: Bridge M1 requires a local PDF filePath; "
+                    "deferred_no_pdf: Bridge PDF import requires a local PDF filePath; "
                     "use --backend connector or --backend bibtex for metadata-only items "
-                    "(Bridge /v1/items/create arrives in M2)."
+                    "(Bridge HTTP supports POST /v1/items/create, but the CLI and MCP do not call it)."
                 ),
             )
         payload = {
