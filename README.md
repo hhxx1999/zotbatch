@@ -36,7 +36,7 @@ flowchart LR
 - **Multi-source metadata waterfall**: CrossRef (DOI) → OpenAlex (DOI + fuzzy EN/ZH title) → arXiv → PubMed → Chinese/English first-page & filename heuristics → opt-in OpenAI-compatible LLM & external OCR command hook.
 - **Dry-run & deduplication gate**: Checks both in-batch duplicates (SHA-256, DOI, normalized title+year) and existing Zotero 7/8 library items via Zotero's read-only Local API (`127.0.0.1:23119/api/`).
 - **Stored & Linked attachments + Nested Collections**: Preserves your folder tree as nested Zotero collections and supports both Zotero-managed copies (`--mode stored`) and WebDAV/cloud-folder linked files (`--mode linked`).
-- **3 pluggable backends**: Start zero-plugin (`connector` or `bibtex`), or install the ~430-line auditable (AGPL-3.0-or-later) `zotbatch-bridge.xpi` for full nested collections, Linked files, and one-command batch rollback.
+- **3 pluggable backends**: Start zero-plugin (`connector` or `bibtex`), or install the auditable (AGPL-3.0-or-later) `zotbatch-bridge.xpi` for full nested collections, Linked files, and one-command batch rollback.
 - **Idempotent & resumable**: JSONL checkpointing (`--resume`), a per-item idempotency key (`<batchTag>:<sha256>`) that makes a retried import return the original item instead of creating a duplicate, deterministic exit codes (`0` success, `2` review/partial, `1` fatal), and `zotbatch:batch-<id>` tagging for safe rollback to Zotero Trash.
 - **AI Agent native**: Every command supports `--json`, plus a zero-dependency stdio MCP server (`zotbatch mcp`) and a ready-to-install [`SKILL.md`](./skill/zotbatch/SKILL.md) for Claude Code, Cursor, WorkBuddy, and Antigravity.
 

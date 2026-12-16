@@ -1,8 +1,8 @@
-"""Read-only Declarative Taxonomy Diff planner for Zotero organization (M1).
+"""Plan read-only taxonomy changes for Zotero.
 
-M1 Contract Invariant:
-- This module is STRICTLY READ-ONLY. It produces a reviewable OrganizePlan Diff only.
-- `organize apply` and `organize undo` are deliberately absent in M1 and deferred to M2.
+The CLI and MCP produce a reviewable OrganizePlan. Only the Bridge HTTP API
+can apply or undo organization changes.
+
 - Default policy is additive-only (`allow_move=False`): proposals that remove existing
   collections or tags are explicitly flagged `blocked_requires_allow_move`.
 """
@@ -89,7 +89,10 @@ class OrganizePlan:
     created_at: str
     allow_move: bool
     executable_in_m1: bool = False
-    note: str = "Read-only Declarative Taxonomy Diff (M1). Apply/undo write endpoints arrive in M2."
+    note: str = (
+        "Read-only Declarative Taxonomy Diff. Bridge HTTP supports items/create, "
+        "organize/apply and organize/undo. The CLI and MCP do not expose these operations."
+    )
     entries: list[OrganizeDiffEntry] = field(default_factory=list)
     schema_version: str = SCHEMA_VERSION
 
