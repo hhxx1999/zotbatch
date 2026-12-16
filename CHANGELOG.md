@@ -4,6 +4,17 @@ All notable changes to `zotbatch` will be documented in this file.
 
 > **Independent versioning policy**: Python package (`pyproject.toml` / `zotbatch.__version__`) and the AGPL-3.0-or-later Zotero Bridge XPI (`zotero-bridge/manifest.json`) evolve independently when an iteration introduces no XPI changes.
 
+## [0.5.0] - 2026-12-16
+
+### Added
+- CLI `organize apply` previews collection changes offline by default. Use `--execute` to apply and `organize undo` to restore a snapshot with conflict reporting.
+- MCP adds `zotbatch_organize_apply` and `zotbatch_organize_undo`, bringing the total to 17 tools.
+- Python `BridgeClient` exposes `create_item`, `organize_apply` and `organize_undo`. Metadata-only creation remains outside the CLI and MCP.
+- Apply computes a deterministic idempotency key unless overridden and logs successful executions to `~/.zotbatch/organize-history.jsonl`.
+
+### Changed
+- Python advances to 0.5.0. The independently versioned Bridge XPI stays at 0.4.0 with the same HTTP protocol.
+
 ## [0.4.0] - 2026-12-15
 
 ### Removed

@@ -19,11 +19,11 @@ def test_g6_version_consistency_and_independent_xpi_version() -> None:
     m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_text, re.MULTILINE)
     assert m is not None
     py_ver = m.group(1)
-    assert py_ver == "0.4.0"
+    assert py_ver == "0.5.0"
     assert __version__ == py_ver
 
     manifest = json.loads((REPO_ROOT / "zotero-bridge" / "manifest.json").read_text(encoding="utf-8"))
-    # Keep the package and Bridge XPI versions in sync for 0.4.0.
+    # Independent versioning: Python 0.5.0 uses the unchanged Bridge XPI 0.4.0.
     assert manifest["version"] == "0.4.0"
 
 
@@ -34,7 +34,7 @@ def test_g6_skill_md_within_byte_budget() -> None:
     assert (REPO_ROOT / "skill" / "zotbatch" / "references" / "m1-commands.md").is_file()
 
 
-def test_g6_mcp_tool_surface_backward_compatible_and_no_m2_writes() -> None:
+def test_g6_mcp_tool_surface_backward_compatible_and_no_items_create() -> None:
     names = {t["name"] for t in TOOL_DEFINITIONS}
     legacy_5 = {"zotbatch_status", "zotbatch_scan", "zotbatch_plan", "zotbatch_import", "zotbatch_rollback"}
     m1_tools = {
@@ -49,11 +49,13 @@ def test_g6_mcp_tool_surface_backward_compatible_and_no_m2_writes() -> None:
         "zotbatch_kb_read",
         "zotbatch_kb_validate",
     }
-    forbidden_m2 = {"zotbatch_organize_apply", "zotbatch_organize_undo", "zotbatch_items_create"}
+    writes = {"zotbatch_organize_apply", "zotbatch_organize_undo"}
 
     assert legacy_5 <= names
     assert m1_tools <= names
-    assert names.isdisjoint(forbidden_m2)
+    assert writes <= names
+    assert "zotbatch_items_create" not in names
+    assert len(TOOL_DEFINITIONS) == len(names) == 17
 
 
 def test_g6_frozen_contract_integrity_sha16() -> None:

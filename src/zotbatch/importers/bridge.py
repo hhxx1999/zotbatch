@@ -2,42 +2,18 @@
 
 from __future__ import annotations
 
-import json
-import os
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
 from zotbatch.importers.base import BaseImporter
+from zotbatch.importers.bridge_client import (
+    BridgeClient,
+    discover_bridge_port,
+    discover_bridge_token,
+)
 from zotbatch.models import ImportItemResult, ImportPlan, PlanItem
 
-
-def _bridge_config(token_file: Path | None) -> dict[str, Any]:
-    path = token_file or (Path.home() / ".zotbatch" / "bridge-token.json")
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def discover_bridge_port(token_file: Path | None = None) -> int:
-    """Use only an integer TCP port written by the plugin."""
-    port = _bridge_config(token_file).get("port")
-    if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
-        return port
-    return 23120
-
-
-def discover_bridge_token(explicit_token: str | None = None, token_file: Path | None = None) -> str:
-    """Resolve the Bridge Bearer token from argument, env var, or ~/.zotbatch/bridge-token.json."""
-    if explicit_token and explicit_token.strip():
-        return explicit_token.strip()
-    env_tok = os.environ.get("ZOTBATCH_BRIDGE_TOKEN", "").strip()
-    if env_tok:
-        return env_tok
-    return str(_bridge_config(token_file).get("token") or "").strip()
+__all__ = ["BridgeImporter", "discover_bridge_port", "discover_bridge_token"]
 
 
 class BridgeImporter(BaseImporter):
@@ -53,37 +29,22 @@ class BridgeImporter(BaseImporter):
         token_file: Path | None = None,
         timeout: float = 30.0,
     ) -> None:
-        raw_url = (
-            base_url
-            or os.environ.get("ZOTBATCH_BRIDGE_URL", "").strip()
-            or f"http://127.0.0.1:{discover_bridge_port(token_file)}"
-        )
-        self.base_url = raw_url.rstrip("/")
-        self.token = discover_bridge_token(token, token_file=token_file)
-        self.timeout = timeout
+        self._client = BridgeClient(base_url, token=token, token_file=token_file, timeout=timeout)
+
+    @property
+    def base_url(self) -> str:
+        return self._client.base_url
+
+    @property
+    def token(self) -> str:
+        return self._client.token
+
+    @property
+    def timeout(self) -> float:
+        return self._client.timeout
 
     def _request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
-        url = f"{self.base_url}{path}"
-        headers = {"Accept": "application/json"}
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
-        body: bytes | None = None
-        if payload is not None:
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-
-        req = urllib.request.Request(url, data=body, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310
-                raw = resp.read().decode("utf-8")
-                return int(resp.status), json.loads(raw) if raw else {}
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            try:
-                parsed = json.loads(err_body)
-            except Exception:  # noqa: BLE001
-                parsed = {"error": err_body}
-            return int(exc.code), parsed
+        return self._client._request(method, path, payload)
 
     def health(self) -> tuple[bool, dict[str, Any]]:
         """Check whether the ZotBatch Bridge plugin is reachable."""

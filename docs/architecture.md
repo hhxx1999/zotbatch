@@ -18,10 +18,14 @@
 | `zotbatch/zotero_local.py` | Read-only Zotero 7/8 Local API client (`127.0.0.1:23119/api/`) for deduplication index and health checks |
 | `zotbatch/planner.py` | Deduplication gate (in-batch + Zotero library) & confidence review threshold producing `ImportPlan` |
 | `zotbatch/importers/` | `BaseImporter` + `CheckpointStore` + `BridgeImporter` / `ConnectorImporter` / `BibtexImporter` |
-| `zotbatch/importers/bridge.py` | Discovers the loopback port from `port` in `~/.zotbatch/bridge-token.json` (fallback `23120`) unless a Bridge URL is supplied. Uses Bearer authentication for PDF imports and batch rollback. |
+| `zotbatch/importers/bridge.py` | Delegates PDF import and batch rollback requests to the shared Bridge client. |
+| `zotbatch/importers/bridge_client.py` | Discovers the URL (explicit, environment, token-file port, then 23120) and Bearer token. Provides `create_item`, `organize_apply` and `organize_undo`. |
+| `zotbatch/organizer.py` | Shares proposal validation, operation mapping, idempotency keys, apply history and undo conflict reporting across CLI and MCP. |
 | `zotbatch/web.py` | Serves the local plan review page and exports `plan.reviewed.json` without importing into Zotero |
 | `zotbatch/watch.py` | Polls a directory for PDFs, deduplicates by SHA-256 and records queue state in JSONL |
-| `zotbatch/mcp_server.py` | Zero-dependency JSON-RPC 2.0 stdio MCP server exposing **15** structured tools |
+| `zotbatch/mcp_server.py` | Zero-dependency JSON-RPC 2.0 stdio MCP server exposing **17** structured tools |
 | `zotero-bridge/` | Zotero 7/8+ plugin with 7 loopback routes. Health check via `GET /health`. Bearer-authenticated writes via `POST /v1/collections/ensure`, `POST /v1/items/create`, `POST /v1/organize/apply`, `POST /v1/organize/undo`, `POST /v1/items/import` and `POST /v1/batches/rollback`. |
 
-The plugin tries ports `23120`, `23121` and `23122` on `127.0.0.1` in order. It records the bound `port` and Bearer token in `~/.zotbatch/bridge-token.json`. Writes use the official Zotero JavaScript API. Metadata-only creation and organization apply/undo are available only over Bridge HTTP.
+The plugin tries ports `23120`, `23121` and `23122` on `127.0.0.1` in order. It records the bound `port` and Bearer token in `~/.zotbatch/bridge-token.json`. Writes use the official Zotero JavaScript API. Metadata-only creation is available over HTTP and through Python `BridgeClient.create_item`. For the unchanged XPI 0.4.0, pass one nested path such as `collection_path=[["Lab", "Reading"]]`. The client sends `collectionPath=["Lab", "Reading"]`. Multiple paths are unsupported.
+
+`zotbatch organize plan` reads the library. `zotbatch organize apply` previews the original proposals offline and requires `--execute` to write. The default key hashes compact, sorted UTF-8 JSON containing `allowMove` and `operations`. The Bridge caches successful responses with the last 500 in-memory snapshots. `zotbatch organize undo` restores memberships immediately and may restore some items while reporting others as conflicts. Undo leaves the replay key intact. The local history file records snapshot IDs and hashes and cannot restore evicted snapshots.

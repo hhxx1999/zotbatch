@@ -189,11 +189,11 @@ zotbatch run ./中文与扫描文献 --llm --json
 
 ---
 
-## 能力清单（v0.4.0）
+## 能力清单（v0.5.0）
 
 - **只读 Zotero 仓库检查与分类体检**：`zotbatch library collections|list|health --json`
 - **多源学术检索与合法 OA 拉取**：`zotbatch search "<关键词>"` 与 `zotbatch fetch <DOI|arXiv|标题>`（仅精确 DOI/arXiv/SHA-256 去重；标题相似仅标 `possible_duplicate` 不合并；付费墙条目打 `zotbatch:needs-pdf` 标签；`ZOTBATCH_PDF_HOOK` 默认关闭且强制白名单）
-- **整理规划与写回**：`zotbatch organize plan proposals.json`（默认只增不删，移除旧分类需 `--allow-move`）＋ Bridge 写接口 `POST /v1/items/create`、`POST /v1/organize/apply`、`POST /v1/organize/undo`（Bearer token；`apply` 的删除需 `allowMove: true`；`undo` 按记录快照恢复并报冲突；改动经官方 Zotero JS API，不直写 `zotero.sqlite`）；`needsPdf` 条目自动维护到 `Needs PDF` 集合。
+- **v0.5.0 集合整理**　先用 `zotbatch organize plan proposals.json` 核对库中差异，再用同一份原始提案运行 `zotbatch organize apply proposals.json --json` 离线预览。用户确认后加 `--execute` 写入。移除集合归属时，预览和执行都需要 `--allow-move`。apply 拒绝标签改动。保存返回的 `snapshotId`，确认后用 `zotbatch organize undo <snapshotId>` 立即恢复并检查冲突。快照仅在插件内存中保留最近 500 条，重启后失效。17 个 MCP 工具含 `zotbatch_organize_apply` 和 `zotbatch_organize_undo`。除 Bridge HTTP 外，`items/create` 仅 Python 客户端可用，`needs_pdf=True` 会将条目加入 `Needs PDF` 集合。
 - **类 Obsidian 本地知识库与中文 FTS5 检索**：`zotbatch kb sync|overview|query|read|validate`（文件名锁定 `papers/<ZOTERO_ITEM_KEY>.md` 永不死链、YAML `aliases` 保留历史 citekey、按字段 SoT 无损保留手写精读区、独立 `state_dir` 默认 `<vault>/../.zotbatch-kb`、`trigram` 硬校验 + `<3` 字中文 `LIKE` 兜底）
 - **本地 Web 审阅页**：`zotbatch web --plan plan.json --host 127.0.0.1 --port 0`（纯标准库，改目标集合 / 勾选跳过，导出 `plan.reviewed.json`，不改源 `plan.json`）
 - **watch-folder 轮询**：`zotbatch watch --dir ./papers --once`（或 `--interval N`）—— 计算本地 PDF 哈希、JSONL 状态文件记录、内容去重、忽略非 PDF；`--execute` 把队列交给 `run` 流水线
@@ -202,7 +202,7 @@ zotbatch run ./中文与扫描文献 --llm --json
 > echemDB CSV/YAML 适配器已迁至 [electrochem-verify](https://github.com/hhxx1999/electrochem-verify) v0.3.0。安装可选依赖 `electrochem-verify[echemdb]` 后，使用 `python -m diagnose.echemdb convert|pair`。
 
 ### 版本、兼容性与插件卸载说明
-- **版本**：Python 包与 Zotero Bridge XPI 均为 `0.4.0`（v0.3.0 起含 Bridge 写接口；插件源码即 `zotero-bridge/`，AGPL-3.0-or-later）。
+- **版本**：Python 包为 `0.5.0`，Zotero Bridge XPI 保持 `0.4.0`（v0.3.0 起含 Bridge 写接口；插件源码即 `zotero-bridge/`，AGPL-3.0-or-later）。
 - **兼容性边界**：支持 Zotero 7.0+（Bridge XPI 的 `strict_max_version: "10.*"` 为作者实测安装于 Zotero 10.0.10 后的适配记录）；当前覆盖本机 Agent（`127.0.0.1`），云端 Agent 的 Zotero Web API 写后端规划在 M3。
 - **插件卸载路径**：在 Zotero 中进入 **工具 → 插件 → ZotBatch Bridge → 禁用或移除**，并按需删除 `~/.zotbatch/bridge-token.json` 即可完全回退。
 
@@ -210,7 +210,8 @@ zotbatch run ./中文与扫描文献 --llm --json
 
 ## 路线图
 
-- **v0.4.0（当前）** — Bridge 整理写入支持原子操作和幂等重试，完善输入校验与端口发现。Python 核心依赖仅保留 `pypdf`。
+- **v0.5.0（当前）** — CLI 和 MCP 新增集合整理 apply 与 undo，MCP 共 17 个工具。`items/create` 仅 Python 客户端封装。
+- **v0.4.0** — Bridge 整理写入支持原子操作和幂等重试，完善输入校验与端口发现。Python 核心依赖仅保留 `pypdf`。
 - **v0.3.0（M2）**：Bridge 写接口、`Needs PDF` 集合、本地 Web 审阅页、watch-folder 轮询、CNKI/万方本地导入；Python 包与 Bridge XPI 同为 `0.3.0`。
 - **M1（v0.1.5）**：批量 PDF 流水线、只读检查/多源检索/只读整理 diff、知识库与 FTS5 检索、15 个 stdio MCP 工具（当时 XPI 为 `0.1.4`）。
 - **下一步 / M3**：Zotero Web API 写后端（云端 Agent）；watch-folder 常驻守护（当前仅轮询）。

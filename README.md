@@ -264,11 +264,11 @@ Or install the bundled Agent Skill from [`skill/zotbatch/SKILL.md`](./skill/zotb
 - **Opt-in PDF Hook allowlist**: `ZOTBATCH_PDF_HOOK` is disabled by default and requires both `--allow-pdf-hook` and `ZOTBATCH_PDF_HOOK_ALLOWLIST` (never `shell=True`).
 - **Zotero compatibility & scope**: Compatible with Zotero 7.0+ (Bridge XPI `0.4.0`, `strict_max_version: "10.*"`; install on Zotero 10.0.10 was tested by the author per commit `d0412b0`). Local agents (`127.0.0.1`) are supported today; cloud agents via Zotero Web API are planned for M3.
 
-## Capabilities (v0.4.0)
+## Capabilities (v0.5.0)
 
 - **Read-only Zotero inspection & taxonomy health**: `zotbatch library collections|list|health --json`
 - **Multi-source search & legal OA fetch**: `zotbatch search "<query>"` & `zotbatch fetch <DOI|arXiv|title>` (strict exact-ID dedup; title-similar flagged `possible_duplicate`, never merged; paywalled items tagged `zotbatch:needs-pdf`)
-- **Organize planning & write-back**: `zotbatch organize plan proposals.json` (default additive-only; `--allow-move` required to preview removals) plus the Bridge write endpoints `POST /v1/items/create`, `POST /v1/organize/apply`, `POST /v1/organize/undo` (Bearer token; `apply` refuses removals unless `allowMove: true`; `undo` restores the recorded snapshot and reports conflicts; mutations go through the official Zotero JS API, never direct `zotero.sqlite` writes). A `Needs PDF` collection is maintained for `needsPdf` items.
+- **v0.5.0 collection changes** — Run `zotbatch organize plan proposals.json` to review the live diff, then `zotbatch organize apply proposals.json --json` to preview offline. After confirmation, add `--execute`. Removals require `--allow-move` even in preview. Apply rejects tags. Keep the returned `snapshotId` for `zotbatch organize undo <snapshotId>`, which writes immediately and reports conflicts. Snapshots expire on restart or after eviction from the last 500. The 17 MCP tools include `zotbatch_organize_apply` and `zotbatch_organize_undo`. Only the Python client exposes `items/create` outside Bridge HTTP. Use `needs_pdf=True` to file items in `Needs PDF`.
 - **Obsidian-compatible Knowledge Base & Chinese FTS5 search**: `zotbatch kb sync|overview|query|read|validate` (immutable `papers/<ZOTERO_ITEM_KEY>.md` filenames, YAML `aliases` history, lossless user reading notes, hard-failing FTS5 `trigram` + `<3`-char CJK `LIKE` fallback)
 - **Local Web review page**: `zotbatch web --plan plan.json --host 127.0.0.1 --port 0` (stdlib-only table to adjust collection paths / skip rows and export `plan.reviewed.json`; source plan untouched)
 - **Watch-folder polling**: `zotbatch watch --dir ./papers --once` (or `--interval N`) — hashes local PDFs, records queued rows in an append-only JSONL state file, dedups identical content, ignores non-PDF; `--execute` feeds queued PDFs into the `run` pipeline
@@ -278,7 +278,8 @@ Or install the bundled Agent Skill from [`skill/zotbatch/SKILL.md`](./skill/zotb
 
 ## Roadmap
 
-- **v0.4.0 (Current)** — Atomic, idempotent Bridge organize writes, input validation and port discovery. The only core Python dependency is `pypdf`.
+- **v0.5.0 (Current)** — CLI and MCP collection apply/undo, 17 MCP tools and Python-only `items/create` via `BridgeClient`. XPI stays at `0.4.0`.
+- **v0.4.0** — Atomic, idempotent Bridge organize writes, input validation and port discovery. The only core Python dependency is `pypdf`.
 - **v0.3.0 (M2)**: Bridge write endpoints (`items/create`, `organize/apply`, conflict-aware `organize/undo`), `Needs PDF` collection support, local Web review page, watch-folder polling, CNKI/Wanfang local bibliography import; Python package and Bridge XPI both `0.3.0`.
 - **M1 (v0.1.5)**: Batch PDF pipeline + read-only Zotero inspection/health + multi-source OA search/fetch + read-only organize diff + Obsidian KB vault & FTS5 trigram index + 15 stdio MCP tools + `SKILL.md` (Bridge XPI stayed `0.1.4` through M1).
 - **Next / M3**: Zotero Web API write backend for cloud agents; watch-folder daemon mode (the current watcher is polling-only).

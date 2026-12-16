@@ -1,8 +1,7 @@
 """Pure-Python stdio MCP (Model Context Protocol) server for zotbatch.
 
 Implements JSON-RPC 2.0 over stdio with zero extra dependencies.
-Preserves all 5 v0.1 tools cleanly and adds M1 read-only, search/fetch, organize-plan,
-and Obsidian KB progressive-disclosure tools (zero new Bridge write endpoints).
+Includes collection previews, confirmed Bridge writes and snapshot undo.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ from zotbatch.importers.bridge import BridgeImporter
 from zotbatch.importers.connector import ConnectorImporter
 from zotbatch.kb import kb_overview, kb_read, kb_search, sync_kb_vault, validate_vault
 from zotbatch.models import AttachmentMode, ImportPlan
-from zotbatch.organizer import OrganizeProposal, build_organize_plan
+from zotbatch.organizer import OrganizeProposal, build_organize_plan, organize_apply, organize_undo
 from zotbatch.planner import build_import_plan
 from zotbatch.providers import MetadataResolver, ResolverConfig
 from zotbatch.reporter import write_json
@@ -184,6 +183,36 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "allow_move": {"type": "boolean", "default": False},
                 "zotero_url": {"type": "string"},
                 "timeout": {"type": "number", "description": "Local API timeout in seconds (default 30)"},
+            },
+        },
+    },
+    {
+        "name": "zotbatch_organize_apply",
+        "description": "Preview collection changes locally (default dry-run). Write only after user confirmation with execute=true. Removals require allow_move=true. Tags are unsupported.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["proposal_path"],
+            "properties": {
+                "proposal_path": {"type": "string", "description": "Original proposal JSON file"},
+                "execute": {"type": "boolean", "default": False},
+                "allow_move": {"type": "boolean", "default": False},
+                "idempotency_key": {"type": "string"},
+                "bridge_url": {"type": "string"},
+                "bridge_token": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "zotbatch_organize_undo",
+        "description": "Restore a Bridge snapshot immediately after user confirmation. No dry-run. Review conflicts before using force=true.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["snapshot_id"],
+            "properties": {
+                "snapshot_id": {"type": "string"},
+                "force": {"type": "boolean", "default": False},
+                "bridge_url": {"type": "string"},
+                "bridge_token": {"type": "string"},
             },
         },
     },
@@ -414,6 +443,26 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         org_plan = build_organize_plan(snap, proposals, allow_move=bool(arguments.get("allow_move", False)))
         return org_plan.to_dict()
 
+    if name == "zotbatch_organize_apply":
+        _, apply_result = organize_apply(
+            Path(arguments["proposal_path"]),
+            execute=arguments.get("execute", False),
+            allow_move=arguments.get("allow_move", False),
+            idempotency_key=arguments.get("idempotency_key"),
+            bridge_url=arguments.get("bridge_url"),
+            bridge_token=arguments.get("bridge_token"),
+        )
+        return apply_result
+
+    if name == "zotbatch_organize_undo":
+        _, undo_result = organize_undo(
+            arguments["snapshot_id"],
+            force=arguments.get("force", False),
+            bridge_url=arguments.get("bridge_url"),
+            bridge_token=arguments.get("bridge_token"),
+        )
+        return undo_result
+
     if name == "zotbatch_kb_sync":
         snap = ZoteroLocalClient(base_url=arguments.get("zotero_url"), timeout=arguments.get("timeout")).fetch_library_snapshot(
             include_annotations=bool(arguments.get("include_annotations", True))
@@ -491,7 +540,8 @@ def handle_rpc_message(message: dict[str, Any]) -> dict[str, Any] | None:
                             "text": json.dumps(payload, ensure_ascii=False, indent=2),
                         }
                     ],
-                    "isError": False,
+                    "isError": tool_name in {"zotbatch_organize_apply", "zotbatch_organize_undo"}
+                    and not payload["ok"],
                 },
             }
         except ZoteroLocalAPIError as exc:
